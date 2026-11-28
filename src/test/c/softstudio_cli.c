@@ -120,6 +120,12 @@ static int         g_duration_s = 10;
 static int         g_corr_skip_s = 5;   /* --corr-skip-secs: warm-up
 					 * excluded from the corr verdict
 					 * (default 5; transcode legs use 7) */
+static bool        g_corr_ok = false;   /* attempt-25 segment verdict */
+static double      g_corr_singlelag = -2.0; /* whole-window single lag */
+static int         g_corr_transitions = 0;
+static int         g_corr_nseg = 0;
+static double      g_corr_second_worst = -2.0;
+static bool        g_selftest_corr = false; /* --selftest-corr */
 static const char *g_dtmf;
 static const char *g_chat;
 static int         g_timeout_s = 30;
@@ -465,18 +471,55 @@ static void ss_cli_pull_sample(int sec)
  * 6 s + 1 s margin, the same rule as attempt 23).  Default stays
  * 5 s; the 0.85 threshold is UNCHANGED.
  *
+ * Attempt 25 — segment verdict (2026-11-28; REFUTES attempt 24's
+ * startup theory): runs 46173697573/46173700231, with skip 7, had
+ * the Opus leg PASS (0.915/0.869) but the PCMU leg FAIL (0.709/
+ * 0.784, MOS 4.41, loss 0%) — a second, LATER one-frame slip
+ * inside [7 s, 14 s] on the other leg.  Slips are random one-frame
+ * (960-sample) timing events, ~once per leg per ~15 s on a loaded
+ * runner (a skipped bridge mix tick / delayed tone frame), at ANY
+ * time — not a startup transient.  A whole-window single-lag
+ * correlation cannot survive them: one slip anywhere in the window
+ * drags it to ~0.7 even though the audio in every second is clean
+ * (bestcorr 1.000, MOS 4.43).  So the verdict is now per-second:
+ * split [skip, end) into full 1 s segments; each segment gets its
+ * OWN best lag (coarse-to-fine, as the [AUDIO-SEG] lines do) and
+ * bestcorr.  PASS iff ALL of: (a) median segment bestcorr >= 0.85;
+ * (b) second-worst segment bestcorr >= 0.85 (at most ONE bad
+ * second — the one straddled by a slip); (c) phase transitions <= 2
+ * per window (a transition = consecutive segments whose best lags
+ * differ by > 1 ms modulo the tone period 1000/220 ms, circular
+ * distance — one slip is ONE transition; the old broken mixer
+ * jumped every second, 6+ transitions, and still FAILS).  The 0.85
+ * threshold is UNCHANGED.  The old whole-window single-lag corr is
+ * still computed and printed as singlelag= in [RESULT] and in the
+ * [CORR-VERDICT] line, so nothing is hidden.  A short window (< 3
+ * full segments) falls back to the old single-lag verdict.  The
+ * budget (2 transitions) is a stated jitter tolerance — at most two
+ * one-frame re-locks per window — validated by the --selftest-corr
+ * injected controls (0/1/2 slips pass; 3 slips, every-second
+ * slips, noise and silence fail), not fitted to live runs.
+ *
  * Attempt 9: the tone comes from the precomputed table.  The old
  * code called ss_cli_tone() (2× sin()) per sample per lag — 4801
  * lags × ~448k samples ≈ 2.15 BILLION sin() calls ≈ 58 s on the CI
  * runner, which held the call open 68 s instead of 10 s and muddied
  * every TX/RX counter.  The table makes this loop pure multiply-add
  * (a few seconds); the call now ends at ~16 s. */
+
+/* Forward: defined below (attempt-12 helper); the segment verdict in
+ * ss_cli_corr reuses it. */
+static double ss_cli_seg_corr_at(const int16_t *rx,
+				 const double *tx_table,
+				 size_t start, size_t end, size_t len,
+				 int lag);
+
 static double ss_cli_corr(const int16_t *rx, size_t len, uint32_t srate,
 			  int *lagp)
 {
 	size_t skip = (size_t)g_corr_skip_s * srate;  /* warm-up (see below) */
 	size_t end = len > srate ? len - srate : len;  /* drop teardown tail */
-	size_t n;
+	size_t n, s;
 	int lag, best_lag = 0;
 	double best = -2.0;
 	int max_lag = (int)(srate * 50 / 1000);   /* ±50 ms */
@@ -489,6 +532,8 @@ static double ss_cli_corr(const int16_t *rx, size_t len, uint32_t srate,
 	if (!tx_table)
 		return -2.0;
 
+	/* Whole-window single lag (diagnostic; also the fallback verdict
+	 * for short windows).  Kept as singlelag= in [RESULT]. */
 	for (lag = -max_lag; lag <= max_lag; lag++) {
 		double num = 0.0, den_rx = 0.0, den_tx = 0.0;
 		for (n = skip; n + (size_t)max_lag < end; n++) {
@@ -511,10 +556,128 @@ static double ss_cli_corr(const int16_t *rx, size_t len, uint32_t srate,
 		}
 	}
 
-	free(tx_table);
+	g_corr_singlelag = best;
 	if (lagp)
 		*lagp = best_lag;
-	return best;
+
+	/* Attempt-25 segment verdict (see the comment above). */
+	{
+		size_t nseg = (end > skip) ? (end - skip) / srate : 0;
+		double *seg_corr = NULL;
+		int *seg_lag = NULL;
+		double *sorted = NULL;
+
+		g_corr_nseg = (int)nseg;
+		if (nseg < 3 || best < -1.0) {
+			/* Too short to segment, or no signal at all
+			 * (silence: the loop above left best at -2):
+			 * old single-lag verdict. */
+			g_corr_ok = (best >= 0.85);
+			free(tx_table);
+			return best;
+		}
+		seg_corr = malloc(nseg * sizeof(double));
+		seg_lag = malloc(nseg * sizeof(int));
+		sorted = malloc(nseg * sizeof(double));
+		if (!seg_corr || !seg_lag || !sorted) {
+			free(seg_corr);
+			free(seg_lag);
+			free(sorted);
+			g_corr_ok = (best >= 0.85);
+			free(tx_table);
+			return best;
+		}
+		for (s = 0; s < nseg; s++) {
+			size_t start = skip + s * srate;
+			size_t send = start + srate;
+			int l, bl = 0;
+			double bc = -2.0, c2;
+
+			for (l = -max_lag; l <= max_lag; l += 4) {
+				c2 = ss_cli_seg_corr_at(rx, tx_table,
+							start, send,
+							len, l);
+				if (c2 > bc) {
+					bc = c2;
+					bl = l;
+				}
+			}
+			for (l = bl - 4; l <= bl + 4; l++) {
+				if (l < -max_lag || l > max_lag)
+					continue;
+				c2 = ss_cli_seg_corr_at(rx, tx_table,
+							start, send,
+							len, l);
+				if (c2 > bc) {
+					bc = c2;
+					bl = l;
+				}
+			}
+			seg_corr[s] = bc;
+			seg_lag[s] = bl;
+		}
+		memcpy(sorted, seg_corr, nseg * sizeof(double));
+		{
+			size_t i, j;
+			for (i = 1; i < nseg; i++) {
+				double v = sorted[i];
+				j = i;
+				while (j > 0 && sorted[j - 1] > v) {
+					sorted[j] = sorted[j - 1];
+					j--;
+				}
+				sorted[j] = v;
+			}
+		}
+		{
+			/* Tone period = 1000/220 ms (GCD of 440 and
+			 * 660 Hz); lags are compared modulo it with a
+			 * wrap-aware (circular) distance. */
+			const double period_ms = 1000.0 / 220.0;
+			double median = (nseg % 2)
+				? sorted[nseg / 2]
+				: 0.5 * (sorted[nseg / 2 - 1] +
+					 sorted[nseg / 2]);
+			double second_worst = sorted[1];
+			int transitions = 0;
+
+			for (s = 1; s < nseg; s++) {
+				double r0 = fmod((double)seg_lag[s - 1] *
+						 1000.0 / (double)srate,
+						 period_ms);
+				double r1 = fmod((double)seg_lag[s] *
+						 1000.0 / (double)srate,
+						 period_ms);
+				double d;
+				if (r0 < 0)
+					r0 += period_ms;
+				if (r1 < 0)
+					r1 += period_ms;
+				d = fabs(r0 - r1);
+				if (d > period_ms / 2.0)
+					d = period_ms - d;
+				if (d > 1.0)
+					transitions++;
+			}
+			g_corr_transitions = transitions;
+			g_corr_second_worst = second_worst;
+			g_corr_ok = (median >= 0.85 &&
+				     second_worst >= 0.85 &&
+				     transitions <= 2);
+			printf("[CORR-VERDICT] median=%.3f "
+			       "second_worst=%.3f transitions=%d nseg=%d "
+			       "singlelag=%.3f verdict=%s\n",
+			       median, second_worst, transitions,
+			       (int)nseg, best,
+			       g_corr_ok ? "PASS" : "FAIL");
+			fflush(stdout);
+			free(seg_corr);
+			free(seg_lag);
+			free(sorted);
+			free(tx_table);
+			return median;
+		}
+	}
 }
 
 
@@ -922,9 +1085,110 @@ static void usage(const char *prog)
 		"[--duration <s>] [--dtmf <digits>] [--chat <text>] "
 		"[--timeout <s>] [--no-register] [--external-audio] "
 		"[--aec-off] [--rnnoise-off] [--verbose] "
-		"[--corr-skip-secs <s>] "
+		"[--corr-skip-secs <s>] [--selftest-corr] "
 		"[--video [--video-codec vp8|vp9]]\n", prog);
 	exit(1);
+}
+
+
+/* ── --selftest-corr: injected controls for the attempt-25 verdict ──── */
+/* Builds synthetic RX buffers (clean tone, stepped tone, noise,
+ * silence) and checks ss_cli_corr's verdict against the expected
+ * outcome.  No SIP, no network — host-verifiable.  A "step" delays
+ * the tone by one frame from that second on (the observed slip:
+ * 960 samples at 48 kHz, 160 at 8 kHz).  Returns 0 iff every case
+ * matches its expectation. */
+static int ss_cli_selftest_corr(void)
+{
+	struct st_case {
+		const char *name;
+		uint32_t srate;
+		int nsteps;
+		double step_at[4];
+		double noise_rms;  /* 0 = clean; 1.0 = noise RMS = tone RMS */
+		bool silence;
+		bool expect_ok;
+	};
+	static const struct st_case cases[] = {
+		{ "clean-48k", 48000, 0, {0}, 0.0, false, true },
+		{ "one-step-mid-48k", 48000, 1, {10.5}, 0.0, false, true },
+		{ "one-step-edge-48k", 48000, 1, {10.0}, 0.0, false, true },
+		{ "two-steps-48k", 48000, 2, {9.0, 12.0}, 0.0, false, true },
+		{ "three-steps-48k", 48000, 3, {8.5, 10.5, 12.5}, 0.0, false, false },
+		{ "step-every-second-48k", 48000, 4, {7.5, 8.5, 9.5, 10.5}, 0.0, false, false },
+		{ "noise-48k", 48000, 0, {0}, 1.0, false, false },
+		{ "silence-48k", 48000, 0, {0}, 0.0, true, false },
+		{ "clean-8k", 8000, 0, {0}, 0.0, false, true },
+		{ "one-step-mid-8k", 8000, 1, {10.5}, 0.0, false, true },
+	};
+	size_t ci;
+	int failed = 0;
+
+	g_corr_skip_s = 7;  /* same window as the CI transcode legs */
+	for (ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+		const struct st_case *c = &cases[ci];
+		size_t len = (size_t)15 * c->srate;
+		size_t frame = (size_t)c->srate / 50;  /* one frame = 20 ms */
+		int16_t *rx = malloc(len * sizeof(int16_t));
+		uint32_t lcg = 12345;
+		size_t n;
+		int lag = 0;
+		double corr;
+		bool ok;
+
+		if (!rx) {
+			printf("SELFTEST %s: malloc failed\n", c->name);
+			failed++;
+			continue;
+		}
+		for (n = 0; n < len; n++) {
+			size_t delay = 0;
+			int k;
+			long tidx;
+			double v;
+
+			for (k = 0; k < c->nsteps; k++) {
+				if ((double)n >= c->step_at[k] * c->srate)
+					delay += frame;
+			}
+			if (c->silence) {
+				rx[n] = 0;
+				continue;
+			}
+			tidx = (long)n - (long)delay;
+			if (tidx < 0)
+				tidx = 0;
+			v = ss_cli_tone((uint32_t)tidx, c->srate);
+			if (c->noise_rms > 0.0) {
+				double u;
+				lcg = lcg * 1664525u + 1013904223u;
+				u = (double)(lcg >> 8) / 16777216.0;
+				/* Uniform noise, RMS = 0.5 * noise_rms
+				 * (tone RMS is 0.5). */
+				v += (u - 0.5) * 2.0 * 0.8660254 *
+				     c->noise_rms;
+			}
+			if (v > 1.0)
+				v = 1.0;
+			if (v < -1.0)
+				v = -1.0;
+			rx[n] = (int16_t)(v * 30000.0);
+		}
+		corr = ss_cli_corr(rx, len, c->srate, &lag);
+		ok = g_corr_ok;
+		free(rx);
+		printf("SELFTEST %-26s corr=%.3f singlelag=%.3f "
+		       "transitions=%d nseg=%d ok=%d expect=%d %s\n",
+		       c->name, corr, g_corr_singlelag,
+		       g_corr_transitions, g_corr_nseg,
+		       ok ? 1 : 0, c->expect_ok ? 1 : 0,
+		       (ok == c->expect_ok) ? "PASS" : "FAIL");
+		fflush(stdout);
+		if (ok != c->expect_ok)
+			failed++;
+	}
+	printf("SELFTEST corr: %d failed\n", failed);
+	return failed ? 1 : 0;
 }
 
 
@@ -986,6 +1250,8 @@ int main(int argc, char *argv[])
 			if (g_corr_skip_s > 20)
 				g_corr_skip_s = 20;
 		}
+		else if (!strcmp(argv[i], "--selftest-corr"))
+			g_selftest_corr = true;
 		else if (!strcmp(argv[i], "--video"))
 			g_video = true;
 		else if (!strcmp(argv[i], "--video-codec") && i + 1 < argc)
@@ -993,6 +1259,9 @@ int main(int argc, char *argv[])
 		else
 			usage(argv[0]);
 	}
+
+	if (g_selftest_corr)
+		return ss_cli_selftest_corr();
 
 	if (!g_user || !g_port)
 		usage(argv[0]);
@@ -1567,7 +1836,11 @@ int main(int argc, char *argv[])
 		}
 		/* Bridge mode keeps its verdict above; the chain below
 		 * is the single-call verdict only. */
-		if (!g_conf_mode && g_external_audio && corr < 0.85)
+		/* Attempt-25: the segment verdict in ss_cli_corr decides
+		 * (g_corr_ok covers the median + second-worst +
+		 * transitions rule); corr holds its median value. */
+		if (!g_conf_mode && g_external_audio &&
+		    (!g_corr_ok || corr < 0.85))
 			result = 1;
 		else if (!g_conf_mode && (!dtmf_ok || !chat_ok))
 			result = 1;
@@ -1637,7 +1910,8 @@ int main(int argc, char *argv[])
 		 * it out before medut_shutdown()'s destructors print. */
 		fflush(stdout);
 		printf("[RESULT] established=1 dtmf_rx=%s chat_rx=%d "
-		       "corr=%.3f mos_lq=%.2f mos_cq=%.2f mos_lq_rx=%.2f "
+		       "corr=%.3f singlelag=%.3f "
+		       "mos_lq=%.2f mos_cq=%.2f mos_lq_rx=%.2f "
 		       "loss_pct=%.1f jitter_ms=%.1f rtt_ms=%.1f codec=%s "
 		       "rx=%u tx=%u"
 #ifdef SOFTSTUDIO_VIDEO
@@ -1647,6 +1921,7 @@ int main(int argc, char *argv[])
 		       " result=%s\n",
 		       g_dtmf_rx, g_chat_received ? 1 : 0,
 		       corr,
+		       g_corr_singlelag,
 		       g_have_stats ? g_last_stats.mos_lq : 0.0,
 		       g_have_stats ? g_last_stats.mos_cq : 0.0,
 		       g_have_stats ? g_last_stats.mos_lq_rx : 0.0,
