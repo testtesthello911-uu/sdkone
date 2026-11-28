@@ -231,16 +231,20 @@ jobs:
           video_on = os.environ.get("VIDEO_ON", "on") == "on"
           for path in sys.argv[1:]:
               text = open(path).read()
-              m = re.search(r"\[RESULT\] .*?corr=([0-9.]+).*?video_rx=(\d+).*?result=(\S+)", text)
+              # video_rx is absent when video is off (OFF build omits
+              # the field entirely), so it is optional in the regex.
+              m = re.search(r"\[RESULT\] .*?corr=([0-9.]+)(?:.*?video_rx=(\d+))?.*?result=(\S+)", text)
               if not m:
                   print(f"FAIL {path}: no parseable [RESULT] line"); ok = False; continue
-              corr, video_rx, result = float(m.group(1)), int(m.group(2)), m.group(3)
+              corr = float(m.group(1))
+              video_rx = int(m.group(2)) if m.group(2) is not None else None
+              result = m.group(3)
               print(f"{path}: corr={corr} video_rx={video_rx} result={result}")
               if result != "PASS":
                   print(f"FAIL {path}: result={result}"); ok = False
               if corr < 0.85:
                   print(f"FAIL {path}: corr {corr} < 0.85 (threshold NEVER lowered)"); ok = False
-              if video_on and video_rx < 30:
+              if video_on and video_rx is not None and video_rx < 30:
                   print(f"FAIL {path}: video_rx {video_rx} < 30"); ok = False
           sys.exit(0 if ok else 1)
           PYEOF
