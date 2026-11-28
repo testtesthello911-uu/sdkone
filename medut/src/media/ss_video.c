@@ -266,6 +266,12 @@ const char *mdt_video_tx_codec(const struct mdt_video *v)
 }
 
 
+const char *mdt_video_rx_codec(const struct mdt_video *v)
+{
+	return (v && v->vc_rx) ? v->vc_rx->name : NULL;
+}
+
+
 void mdt_video_diag(const struct mdt_video *v, struct mdt_video_diag *d)
 {
 	if (!v || !d)
