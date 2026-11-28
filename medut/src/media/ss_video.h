@@ -102,6 +102,12 @@ uint32_t mdt_video_pli_count(const struct mdt_video *v);
  * is set yet.  For tests / diagnostics (the CLI logs it). */
 const char *mdt_video_tx_codec(const struct mdt_video *v);
 
+/* Negotiated RX codec name, or NULL when no decoder is set yet.
+ * Fallback for the CLI: after a video toggle (re-INVITE) the TX
+ * encoder can read NULL at teardown while the decoder still knows
+ * the codec (the peer's stream is VP9 and frames decode). */
+const char *mdt_video_rx_codec(const struct mdt_video *v);
+
 /* Attempt-9 diagnostic counters (TX path, RX path, decoder drops).
  * Filled by mdt_video_diag(); the video object also prints the same
  * numbers as one WARN line when it is destroyed, so they survive in
