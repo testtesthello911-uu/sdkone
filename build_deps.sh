@@ -177,8 +177,18 @@ build_libtiff() {
 	fetch "https://download.osgeo.org/libtiff/tiff-$TIFF_VER.tar.gz" \
 		"$SRC/libtiff-$TIFF_VER" \
 		"https://github.com/libtiff/libtiff/archive/refs/tags/v$TIFF_VER.tar.gz" || return 1
+	# Disable the optional codecs that pull in external libs SpanDSP
+	# never uses (LZMA/ZSTD/WebP/libdeflate): libtiff's CMake
+	# auto-enables them when the dev package happens to be installed,
+	# so a fresh build on a runner WITH liblzma-dev produces a
+	# libtiff.a that needs -llzma — and the SpanDSP configure test
+	# (which links only -ltiff -lz -ljpeg) then fails with
+	# "Cannot build without libtiff" even though libtiff.a exists.
+	# (Proven 2026-11-28: both SDK One CI runs failed this way; the
+	# Nov 25 local build had no liblzma-dev, so it worked by luck.)
 	cmake_build "$SRC/libtiff-$TIFF_VER" "$abi" "$SOFTSTUDIO_DEPS_DIR/libtiff-$abi.log" \
 		-Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF \
+		-Dlzma=OFF -Dzstd=OFF -Dwebp=OFF -Dlibdeflate=OFF \
 		-DZLIB_INCLUDE_DIR="$P/include" -DZLIB_LIBRARY="$P/lib/libz.a" || return 1
 	[ -f "$P/lib/libtiff.a" ] || { echo "libtiff build failed for $abi"; return 1; }
 	return 0
