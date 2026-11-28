@@ -318,6 +318,13 @@ jobs:
           PYEOF
       - name: VP9-over-RTP test (offer VP9 first, VP9 decodes)
         run: |
+          # OFF (audio-only) builds compile video out: the CLI refuses
+          # --video, so this test is not applicable — skip, do not fail.
+          # (Same gate as the two-CLI VIDEO_FLAG above.)
+          if [ "${SS_VIDEO:-on}" != "on" ] || [ "${SS_VIDEO_VP9:-on}" != "on" ]; then
+            echo "SKIP: video/VP9 off in this build (audio-only OFF) — VP9 test not applicable"
+            exit 0
+          fi
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
           LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
           echo "vp9-test local IP: $LOCAL_IP"
