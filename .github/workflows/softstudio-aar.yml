@@ -279,6 +279,8 @@ jobs:
           [ "$BRIDGE_EXIT" = "0" ] || { echo "FAIL: bridge exit=$BRIDGE_EXIT"; tail -15 "$SOFTSTUDIO_WORK/transcode-bridge.log"; exit 1; }
           echo "--- full [RESULT] lines (loss/jitter/mos) ---"
           grep -h "\[RESULT\]" "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
+          echo "--- per-second [AUDIO-SEG] (opus leg: lag drift vs lock-on) ---"
+          grep -h "AUDIO-SEG" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
           python3 - "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" "$SOFTSTUDIO_WORK/transcode-bridge.log" <<'PYEOF'
           import re, sys
           ok = True
