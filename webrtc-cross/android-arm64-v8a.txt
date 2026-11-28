@@ -1,0 +1,19 @@
+# Meson cross file: webrtc-audio-processing 1.3 -> Android arm64-v8a
+# @NDK@ is replaced by build_deps.sh from $ANDROID_NDK_ROOT (CI: NDK 26). API 24 = baresip minSdk 24.
+# NOTE: upstream 1.3 tarball ships NO cross-files/ dir (that arrived in a later
+# release); this file is written for this experiment.
+[binaries]
+c = '@NDK@/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang'
+cpp = '@NDK@/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++'
+ar = '@NDK@/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+strip = '@NDK@/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'
+pkgconfig = '/usr/bin/pkg-config'
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+
+[properties]
+android_api = 24
