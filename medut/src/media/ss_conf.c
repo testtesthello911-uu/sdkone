@@ -290,9 +290,17 @@ static size_t ss_conf_resample_linear(const int16_t *in, size_t inc,
  * max(inc, expected-out) because libre's downsampler requires the
  * output capacity to cover the input count too.  Returns the
  * produced sample count, 0 when the frame cannot be resampled.
- * Prefers libre auresamp (FIR anti-aliasing, integer ratios:
- * 8k<->48k, 8k<->16k, 16k<->48k); falls back to linear
- * interpolation for non-integer pairs. */
+ * Downsampling prefers libre auresamp (FIR anti-aliasing, integer
+ * ratios: 8k<->48k, 8k<->16k, 16k<->48k).  Upsampling uses linear
+ * interpolation, NOT auresamp: auresamp's upsampler is a
+ * zero-order hold (each input sample repeated `ratio` times)
+ * followed by a 32-tap FIR, which leaves spectral images that the
+ * Opus encoder then mis-encodes — the transcode E2E test measured
+ * corr 0.758 on the Opus leg with it (threshold 0.85), while the
+ * resampler alone scores > 0.9.  Linear interpolation is a clean
+ * first-order hold for a tone (corr 1.000 in simulation) and has
+ * no FIR images for Opus to choke on.  Non-integer pairs also use
+ * linear interpolation (auresamp refuses them). */
 static size_t ss_conf_resample(struct ss_conf_member *m,
 			       const int16_t *in, size_t inc,
 			       uint32_t irate, uint32_t orate,
@@ -307,6 +315,13 @@ static size_t ss_conf_resample(struct ss_conf_member *m,
 	want = (size_t)((uint64_t)inc * orate / irate);
 	if (!want || want > outc)
 		return 0;
+
+	/* Upsample: linear interpolation (see above — auresamp's
+	 * zero-order hold + 32-tap FIR leaves images that degrade
+	 * Opus encoding of the resampled tone). */
+	if (orate > irate)
+		return ss_conf_resample_linear(in, inc, irate, orate,
+					       out, want);
 
 	/* Set up once per rate pair (and again after a failed resample,
 	 * when the FIR history is suspect).  A pair auresamp refuses
