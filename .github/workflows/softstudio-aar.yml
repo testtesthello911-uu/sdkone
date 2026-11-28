@@ -505,7 +505,15 @@ jobs:
             -PssJitterBuffer="${SS_JITTER_BUFFER:-on}" -PssTurn="${SS_TURN:-on}" \
             2>&1 | tee "$SOFTSTUDIO_WORK/sample-build.log"
           echo "--- zero-Firebase check ---"
-          if grep -rni "firebase\|google-services" sample/ build.gradle settings-sdk.gradle settings.gradle 2>/dev/null; then echo "FAIL: Firebase artefacts in the sample app or its build files"; exit 1; fi
+          # Artefact patterns only: the bare word "firebase" also appears
+          # in comments/UI text that SAY "no Firebase" (MainActivity,
+          # build.gradle, manifest) and in merged-manifest copies of
+          # those comments under sample/build/ — grepping the word
+          # false-positives. Real artefacts are the dependency group,
+          # the Firebase APIs, the messaging artefacts and the
+          # google-services plugin; google-services.json is checked
+          # by file below and the dependency tree by gradle below.
+          if grep -rni "com\.google\.firebase\|FirebaseApp\|FirebaseMessaging\|firebase-messaging\|firebase-core\|com\.google\.gms\.google-services" sample/src sample/build.gradle build.gradle settings-sdk.gradle settings.gradle 2>/dev/null; then echo "FAIL: Firebase artefacts in the sample app or its build files"; exit 1; fi
           if [ -f sample/google-services.json ] || [ -f google-services.json ]; then echo "FAIL: google-services.json present"; exit 1; fi
           if ./gradlew -c settings-sdk.gradle -q :sample:dependencies --configuration debugRuntimeClasspath 2>/dev/null | grep -i firebase; then echo "FAIL: Firebase in the sample dependency tree"; exit 1; fi
           echo "PASS: sample app builds with zero Firebase artefacts"
