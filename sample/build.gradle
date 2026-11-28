@@ -1,0 +1,50 @@
+plugins {
+    // No versions here: both are declared once in the root
+    // build.gradle (com.android.application 8.5.2 apply false,
+    // org.jetbrains.kotlin.android 1.9.22).  Requesting either WITH a
+    // version here fails — the plugin is already on the classpath
+    // (via the root library's resolution) with an unknown version
+    // (attempt 23, job 100).  Version-less application reuses the
+    // root's declared versions.
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.softstudio.sdkone.sample'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.softstudio.sdkone.sample'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        encoding = 'UTF-8'
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    // The SDK under test — a project dependency, so the sample always
+    // builds against this tree (never a published AAR).
+    implementation project(':')
+    // NO Firebase dependency, NO google-services plugin, NO
+    // google-services.json — the sample runs the always-on path only
+    // (DESIGN.md row 4).  FCM is a separate option for apps that want
+    // it; this sample proves the SDK works fully without it.
+}
