@@ -20,6 +20,16 @@
  * needing more is skipped and counted, never truncated silently. */
 #define SS_CONF_MAX_SCRATCH 4800
 
+/* FIFO capacity for the transcode sample queue (see ss_conf_member):
+ * 4800 samples = 100 ms at 48 kHz, 600 ms at 8 kHz.  It absorbs
+ * RX/TX clock drift and jitter so each RX sample is consumed
+ * exactly once, in order — the "latest frame" approach repeats or
+ * skips a whole 20 ms frame whenever the RX and TX clocks drift,
+ * which makes the resampled tone's phase jump erratically (the
+ * transcode E2E test measured per-second best-lag jumping
+ * +/-50 ms and Opus-leg corr 0.69-0.79, threshold 0.85). */
+#define SS_CONF_FIFO_CAP 4800
+
 /* Dropped / resampled frame counters (process-global; the tests read
  * them through ss_conf_dropped_frames() /
  * ss_conf_resampled_frames()).  A silent no-op mixer is invisible
@@ -68,6 +78,20 @@ struct ss_conf_member {
 	uint32_t rs_orate;
 	int16_t *scratch;       /* resampled frame, sized in tx_mix */
 	size_t   scratch_sampc;
+	int16_t *fifo_in;       /* linearised FIFO read (resample input) */
+	size_t   fifo_in_sampc;
+	/* Transcode sample FIFO (mono, at rx_srate): RX frames are
+	 * appended here and consumed in order, `need` samples per TX
+	 * frame, so each RX sample is used exactly once.  Without it
+	 * the mixer re-uses the "latest" RX frame whenever the RX and
+	 * TX clocks drift, repeating/skipping whole 20 ms frames and
+	 * making the resampled tone's phase jump (transcode Opus-leg
+	 * corr 0.69-0.79).  Same-rate members do not use the FIFO. */
+	int16_t *fifo;          /* ring buffer, SS_CONF_FIFO_CAP */
+	size_t   fifo_rd;       /* read index */
+	size_t   fifo_wr;       /* write index */
+	size_t   fifo_len;      /* samples buffered */
+	uint32_t fifo_srate;    /* rate of samples in the FIFO */
 #endif
 };
 
@@ -90,6 +114,8 @@ static void member_destructor(void *arg)
 	mem_deref(m->rx_buf);
 #ifdef SOFTSTUDIO_TRANSCODE
 	mem_deref(m->scratch);
+	mem_deref(m->fifo);
+	mem_deref(m->fifo_in);
 #endif
 }
 
@@ -210,6 +236,73 @@ uint32_t ss_conf_member_count(const struct medut_conf *conf)
 
 /* ── Mixer ─────────────────────────────────────────────────────────────── */
 
+#ifdef SOFTSTUDIO_TRANSCODE
+/* Append `n` mono samples (at `srate`) to a member's transcode FIFO.
+ * If the rate changed, the FIFO is reset (stale samples at the old
+ * rate must never be resampled as if they were the new rate).
+ * If the FIFO would overflow, the oldest samples are dropped so the
+ * newest frame is always kept (a full FIFO means RX is far ahead of
+ * TX; dropping the oldest re-syncs instead of growing unbounded).
+ * Returns 0 on success. */
+static int ss_conf_fifo_put(struct ss_conf_member *m,
+			    const int16_t *sampv, size_t n,
+			    uint32_t srate)
+{
+	size_t i;
+
+	if (!m || !sampv || !n || !srate)
+		return EINVAL;
+
+	if (!m->fifo) {
+		m->fifo = mem_alloc(SS_CONF_FIFO_CAP * sizeof(int16_t),
+				    NULL);
+		if (!m->fifo)
+			return ENOMEM;
+		m->fifo_rd = m->fifo_wr = m->fifo_len = 0;
+		m->fifo_srate = srate;
+	}
+
+	if (m->fifo_srate != srate) {
+		m->fifo_rd = m->fifo_wr = m->fifo_len = 0;
+		m->fifo_srate = srate;
+	}
+
+	/* Drop oldest samples if the new frame would overflow. */
+	if (m->fifo_len + n > SS_CONF_FIFO_CAP) {
+		size_t drop = m->fifo_len + n - SS_CONF_FIFO_CAP;
+		m->fifo_rd = (m->fifo_rd + drop) % SS_CONF_FIFO_CAP;
+		m->fifo_len -= drop;
+		ss_conf_note_drop("fifo overflow, oldest dropped");
+	}
+
+	for (i = 0; i < n; i++) {
+		m->fifo[m->fifo_wr] = sampv[i];
+		m->fifo_wr = (m->fifo_wr + 1) % SS_CONF_FIFO_CAP;
+	}
+	m->fifo_len += n;
+	return 0;
+}
+
+/* Take `n` oldest mono samples from a member's FIFO into `out`
+ * (linearised, in order).  Returns the number taken (0 when fewer
+ * than `n` are buffered — the caller skips the frame and waits). */
+static size_t ss_conf_fifo_get(struct ss_conf_member *m,
+			       int16_t *out, size_t n)
+{
+	size_t i;
+
+	if (!m || !out || !n || m->fifo_len < n)
+		return 0;
+
+	for (i = 0; i < n; i++) {
+		out[i] = m->fifo[m->fifo_rd];
+		m->fifo_rd = (m->fifo_rd + 1) % SS_CONF_FIFO_CAP;
+	}
+	m->fifo_len -= n;
+	return n;
+}
+#endif /* SOFTSTUDIO_TRANSCODE */
+
 /* Tap: store a copy of a member's decoded RX frame. */
 static void ss_conf_rx_put(const struct mdt_audio *au, struct auframe *af)
 {
@@ -248,6 +341,13 @@ static void ss_conf_rx_put(const struct mdt_audio *au, struct auframe *af)
 	m->rx_srate = af->srate;
 	m->rx_ch = af->ch;
 	m->rx_jiffies = tmr_jiffies();
+#ifdef SOFTSTUDIO_TRANSCODE
+	/* Mono only: the FIFO feeds the cross-rate resampler.  Stereo
+	 * frames are still stored in rx_buf for the same-rate path. */
+	if (af->ch == 1)
+		(void)ss_conf_fifo_put(m, af->sampv, af->sampc,
+				       af->srate);
+#endif
 	mtx_unlock(&conf->lock);
 }
 
@@ -401,29 +501,67 @@ static void ss_conf_tx_mix(const struct mdt_audio *au, struct auframe *af)
 
 		if (m->au == au)
 			continue;   /* never mix a member into itself */
-		if (!m->rx_buf)
-			continue;   /* no frame tapped yet: not a drop */
-		if (now - m->rx_jiffies > SS_CONF_FRESH_MS) {
-			ss_conf_note_drop("stale frame");
-			continue;   /* stale frame */
-		}
 		if (m->rx_ch != af->ch || m->rx_ch != 1 ||
 		    af->ch != 1) {
 			ss_conf_note_drop("channel mismatch (mono only)");
 			continue;   /* stereo: not mixed in v1 */
 		}
 
-		src = m->rx_buf;
-		src_n = m->rx_sampc;
-
 		if (m->rx_srate != af->srate) {
 #ifdef SOFTSTUDIO_TRANSCODE
-			size_t want, cap;
+			/* Cross-rate: consume `need` RX samples from
+			 * the FIFO (in order, each sample exactly
+			 * once) and resample them to the TX rate.
+			 * The FIFO absorbs RX/TX clock drift and
+			 * jitter; the old "latest frame" approach
+			 * repeated/skipped whole 20 ms frames
+			 * whenever the clocks drifted, making the
+			 * resampled tone's phase jump erratically
+			 * (transcode Opus-leg corr 0.69-0.79).
+			 * If the last RX frame is stale, the FIFO
+			 * is cleared so stale audio is never mixed. */
+			size_t need, want, cap;
 			size_t got;
+			uint32_t fsrate;
 
-			want = (size_t)((uint64_t)m->rx_sampc *
-					af->srate / m->rx_srate);
-			cap = m->rx_sampc > want ? m->rx_sampc : want;
+			if (now - m->rx_jiffies > SS_CONF_FRESH_MS) {
+				m->fifo_rd = m->fifo_wr = m->fifo_len = 0;
+				ss_conf_note_drop("stale frame");
+				continue;
+			}
+			fsrate = m->fifo_srate ? m->fifo_srate
+					       : m->rx_srate;
+			if (!fsrate) {
+				ss_conf_note_drop("no fifo rate");
+				continue;
+			}
+			need = (size_t)((uint64_t)af->sampc *
+					fsrate / af->srate);
+			if (!need || need > SS_CONF_MAX_SCRATCH) {
+				ss_conf_note_drop("fifo need out of range");
+				continue;
+			}
+			if (m->fifo_in_sampc < need) {
+				m->fifo_in = mem_deref(m->fifo_in);
+				m->fifo_in = mem_alloc(
+					need * sizeof(int16_t), NULL);
+				if (!m->fifo_in) {
+					m->fifo_in_sampc = 0;
+					ss_conf_note_drop(
+						"fifo_in alloc failed");
+					continue;
+				}
+				m->fifo_in_sampc = need;
+			}
+			if (ss_conf_fifo_get(m, m->fifo_in, need) != need) {
+				/* Not enough buffered yet (call
+				 * start, or RX slower than TX):
+				 * wait for more RX frames. */
+				continue;
+			}
+			want = (size_t)((uint64_t)need *
+					af->srate / fsrate);
+			cap = need > want ? need : want;
 			if (!want || cap > SS_CONF_MAX_SCRATCH) {
 				ss_conf_note_drop("resample frame too big");
 				continue;
@@ -440,8 +578,8 @@ static void ss_conf_tx_mix(const struct mdt_audio *au, struct auframe *af)
 				}
 				m->scratch_sampc = cap;
 			}
-			got = ss_conf_resample(m, m->rx_buf, m->rx_sampc,
-					       m->rx_srate, af->srate,
+			got = ss_conf_resample(m, m->fifo_in, need,
+					       fsrate, af->srate,
 					       m->scratch, cap);
 			if (!got) {
 				ss_conf_note_drop("resample failed");
@@ -457,6 +595,17 @@ static void ss_conf_tx_mix(const struct mdt_audio *au, struct auframe *af)
 			ss_conf_note_drop("cross-rate, transcode off");
 			continue;
 #endif
+		}
+		else {
+			/* Same rate: the latest RX frame. */
+			if (!m->rx_buf)
+				continue;   /* no frame tapped yet */
+			if (now - m->rx_jiffies > SS_CONF_FRESH_MS) {
+				ss_conf_note_drop("stale frame");
+				continue;
+			}
+			src = m->rx_buf;
+			src_n = m->rx_sampc;
 		}
 
 		/* Same rate (or resampled above): mix the overlap.
