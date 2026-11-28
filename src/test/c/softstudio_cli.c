@@ -1322,6 +1322,38 @@ int main(int argc, char *argv[])
 					/* Attempt-13: pull accounting on
 					 * the same tick. */
 					ss_cli_pull_sample((int)(now_s - start));
+#ifdef SOFTSTUDIO_VIDEO
+					/* Cache the negotiated video
+					 * codec while the call is up and
+					 * video is flowing.  The teardown
+					 * [VIDEO] query can read NULL (the
+					 * TX encoder is cleared by a video
+					 * toggle re-INVITE), so a value
+					 * cached mid-call is the reliable
+					 * one for [RESULT] video_codec=. */
+					if (g_video && g_call &&
+					    !g_video_codec_neg[0]) {
+						struct medut_call *lc =
+							(struct medut_call *)
+							(intptr_t)g_call;
+						struct mdt_video *vid =
+							(lc && lc->ec)
+							? mdt_call_video(lc->ec)
+							: NULL;
+						const char *vc = vid
+							? mdt_video_tx_codec(vid)
+							: NULL;
+						if (!vc || !vc[0])
+							vc = vid
+							     ? mdt_video_rx_codec(vid)
+							     : NULL;
+						if (vc && vc[0]) {
+							snprintf(g_video_codec_neg,
+								 sizeof(g_video_codec_neg),
+								 "%s", vc);
+						}
+					}
+#endif
 				}
 			}
 #ifdef SOFTSTUDIO_VIDEO
@@ -1424,7 +1456,13 @@ int main(int argc, char *argv[])
 		}
 	}
 
-	/* Negotiated video codec (while the call is still alive). */
+	/* Negotiated video codec (while the call is still alive).
+	 * Prefer the TX codec; fall back to the RX codec — after a
+	 * video toggle (re-INVITE OFF/ON) the caller's TX encoder can
+	 * read NULL at teardown while the decoder still knows the
+	 * codec (VP9 frames decode, video_rx > 0).  A cached value
+	 * from the hold loop (below) wins over both, since it was
+	 * read while video was definitely flowing. */
 #ifdef SOFTSTUDIO_VIDEO
 	if (g_video && g_call) {
 		struct medut_call *lc =
@@ -1432,9 +1470,13 @@ int main(int argc, char *argv[])
 		struct mdt_video *vid = (lc && lc->ec)
 			? mdt_call_video(lc->ec) : NULL;
 		const char *vc = vid ? mdt_video_tx_codec(vid) : NULL;
-		if (vc && vc[0]) {
+		if (!vc || !vc[0])
+			vc = vid ? mdt_video_rx_codec(vid) : NULL;
+		if (vc && vc[0] && !g_video_codec_neg[0]) {
 			snprintf(g_video_codec_neg,
 				 sizeof(g_video_codec_neg), "%s", vc);
+		}
+		if (g_video_codec_neg[0]) {
 			printf("[VIDEO] negotiated codec=%s\n",
 			       g_video_codec_neg);
 			fflush(stdout);
