@@ -213,17 +213,22 @@ jobs:
           # AEC off test-only (Belle/Sofia lesson: AEC distorts the
           # synthetic tone); the shipped AAR keeps AEC ON, and the APM
           # itself is proven by apm_test + the step above.
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off --video --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-callee.log" 2>&1 &
+          # --video only when the build has video (OFF builds reject
+          # --video: "[ERR] --video needs a build with SOFTSTUDIO_VIDEO").
+          VIDEO_FLAG=""
+          [ "${SS_VIDEO:-on}" = "on" ] && VIDEO_FLAG="--video"
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off $VIDEO_FLAG --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-callee.log" 2>&1 &
           CALLEE_PID=$!
           sleep 2
           CALLER_EXIT=0
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off --video --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-caller.log" 2>&1 || CALLER_EXIT=$?
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off $VIDEO_FLAG --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-caller.log" 2>&1 || CALLER_EXIT=$?
           wait $CALLEE_PID || true
           echo "caller exit=$CALLER_EXIT"
           grep -E "\[RESULT\]" "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" || { echo "FAIL: no [RESULT] lines"; echo "--- SIP trace (caller TX) ---"; grep -E "^\[SIP\]" "$SOFTSTUDIO_WORK/cli-caller.log" | head -8 || true; echo "--- SIP trace (callee RX) ---"; grep -E "^\[SIP\]" "$SOFTSTUDIO_WORK/cli-callee.log" | head -8 || true; echo "--- caller (SIP/engine lines) ---"; grep -E "INVITE|Trying|Ringing|200 OK|500|486|404|call_alloc|transport|sipsess|Failed" "$SOFTSTUDIO_WORK/cli-caller.log" | tail -30 || true; echo "--- callee (SIP/engine lines) ---"; grep -E "INVITE|Trying|200 OK|500|486|404|call_alloc|transport|Incoming|answer" "$SOFTSTUDIO_WORK/cli-callee.log" | tail -30 || true; echo "--- caller tail ---"; tail -15 "$SOFTSTUDIO_WORK/cli-caller.log"; echo "--- callee tail ---"; tail -15 "$SOFTSTUDIO_WORK/cli-callee.log"; exit 1; }
-          python3 - "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" <<'PYEOF'
-          import re, sys
+          VIDEO_ON="${SS_VIDEO:-on}" python3 - "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" <<'PYEOF'
+          import re, sys, os
           ok = True
+          video_on = os.environ.get("VIDEO_ON", "on") == "on"
           for path in sys.argv[1:]:
               text = open(path).read()
               m = re.search(r"\[RESULT\] .*?corr=([0-9.]+).*?video_rx=(\d+).*?result=(\S+)", text)
@@ -235,7 +240,7 @@ jobs:
                   print(f"FAIL {path}: result={result}"); ok = False
               if corr < 0.85:
                   print(f"FAIL {path}: corr {corr} < 0.85 (threshold NEVER lowered)"); ok = False
-              if video_rx < 30:
+              if video_on and video_rx < 30:
                   print(f"FAIL {path}: video_rx {video_rx} < 30"); ok = False
           sys.exit(0 if ok else 1)
           PYEOF
