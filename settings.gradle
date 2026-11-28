@@ -1,0 +1,23 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'SoftStudioSdk'
+// Android Studio build: the single library module in this directory.
+// Before building, run build_deps.sh (SpanDSP/AMR/Codec2/RNNoise/VPX/
+// APM/VAD) and build_softstudio.sh (the merged medut.a) with
+// ANDROID_NDK_ROOT set — see ANDROID.md.
+
+// The demo app (sample/): builds against this library project.
+// It is NOT part of the AAR; CI builds it only to prove the app
+// works with zero Firebase (DESIGN.md row 4).
+include ":sample"
