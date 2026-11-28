@@ -286,6 +286,8 @@ jobs:
           grep -h "\[RESULT\]" "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
           echo "--- per-second [AUDIO-SEG] (opus leg: lag drift vs lock-on) ---"
           grep -h "AUDIO-SEG" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
+          echo "--- per-second [AUDIO-SEG] (pcmu leg) ---"
+          grep -h "AUDIO-SEG" "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" || true
           echo "--- [JB-SEG] + [AUDIO-PULL] (opus leg: pull failures / JB events) ---"
           grep -h "JB-SEG\|AUDIO-PULL" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
           python3 - "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" "$SOFTSTUDIO_WORK/transcode-bridge.log" <<'PYEOF'
