@@ -257,13 +257,18 @@ jobs:
           echo "transcode-test local IP: $LOCAL_IP"
           [ -n "$LOCAL_IP" ] || { echo "FAIL: could not determine local IP"; exit 1; }
           case "$LOCAL_IP" in 127.*) echo "FAIL: local IP is loopback ($LOCAL_IP)"; exit 1;; esac
+          # Duration 15 s + corr-skip 7 s (was 10 s / 5 s): the transcode
+          # path settles slower than a direct call — worst observed
+          # one-frame phase step lands in second 6 (runs 46171356748 /
+          # 46171359532), so the verdict window is [7 s, 14 s] of settled
+          # audio.  Threshold UNCHANGED at 0.85.
           # Endpoints first: leg 1 answers PCMU-only (8 kHz), leg 2
           # answers Opus-only (48 kHz).  Both push the deterministic
           # tone and measure corr on what comes back through the
           # bridge.  AEC + RNNoise off test-only (tone distortion).
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" 2>&1 &
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" 2>&1 &
           EP_PCMU_PID=$!
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-opus.log" 2>&1 &
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-opus.log" 2>&1 &
           EP_OPUS_PID=$!
           sleep 2
           # Bridge: two direct legs + conference.  It stays silent
@@ -271,7 +276,7 @@ jobs:
           # no tone — the endpoints do, so a broken mixer cannot hide
           # behind bridge tone.
           BRIDGE_EXIT=0
-          "$CLI" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/transcode-bridge.log" 2>&1 || BRIDGE_EXIT=$?
+          "$CLI" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 15 --verbose > "$SOFTSTUDIO_WORK/transcode-bridge.log" 2>&1 || BRIDGE_EXIT=$?
           wait $EP_PCMU_PID || true
           wait $EP_OPUS_PID || true
           echo "bridge exit=$BRIDGE_EXIT"
@@ -281,6 +286,8 @@ jobs:
           grep -h "\[RESULT\]" "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
           echo "--- per-second [AUDIO-SEG] (opus leg: lag drift vs lock-on) ---"
           grep -h "AUDIO-SEG" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
+          echo "--- [JB-SEG] + [AUDIO-PULL] (opus leg: pull failures / JB events) ---"
+          grep -h "JB-SEG\|AUDIO-PULL" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
           python3 - "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" "$SOFTSTUDIO_WORK/transcode-bridge.log" <<'PYEOF'
           import re, sys
           ok = True
