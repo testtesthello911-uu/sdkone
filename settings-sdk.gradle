@@ -1,0 +1,21 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'SoftStudioSdk'
+// Used ONLY by the CircleCI build:  ./gradlew -c settings-sdk.gradle :assembleRelease
+// A plain Android Studio build uses settings.gradle (same module).
+
+// The demo app (sample/): builds against this library project.
+// It is NOT part of the AAR; CI builds it only to prove the app
+// works with zero Firebase (DESIGN.md row 4).
+include ":sample"
