@@ -1,0 +1,26 @@
+[
+ {
+     "_comment": "WSS + DTLS-SRTP + ICE — full secure setup",
+     "enabled": true,
+     "uri": "120@pbx.example.com",
+     "password": "secret",
+     "server_url": "wss://pbx.example.com:443/",
+     "media_enc": "dtls_srtp",
+     "transport": "wss",
+     "ice_enabled": true,
+     "rtcp_mux": true,
+     "stun_server": "stun:stun.l.google.com:19302",
+     "verify_tls": false,
+     "outbound_proxy": null
+  },
+  {
+     "enabled": true,
+     "uri": "120@legacy-pbx.example.com",
+     "password": "secret",
+     "transport": "udp",
+     "dtmf_mode": "sip_info",
+     "audio_codecs": ["pcmu", "pcma"]
+  }
+]
+
+
