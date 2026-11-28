@@ -309,7 +309,7 @@ jobs:
           if len(codecs) == 2 and codecs[0].lower() == codecs[1].lower():
               print(f"FAIL: both legs negotiated the same codec ({codecs[0]}) — test proves nothing"); ok = False
           btext = open(sys.argv[3]).read()
-          m = re.search(r"\[TRANSCODE\] codec1=(\S+) codec2=(\S+) members=(\d+) result=(\S+)", btext)
+          m = re.search(r"\[TRANSCODE\] codec1=(\S+) codec2=(\S+) members=(\d+) .*?result=(\S+)", btext)
           if not m or m.group(4) != "PASS" or m.group(1).lower() == m.group(2).lower():
               print("FAIL: bridge [TRANSCODE] is not PASS with differing codecs"); ok = False
           else:
