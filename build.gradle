@@ -1,0 +1,149 @@
+plugins {
+    id 'com.android.library' version '8.5.2'
+    // Declared here (apply false) so ':sample' can apply
+    // com.android.application WITHOUT a version.  The library and the
+    // application plugins share the AGP artifact
+    // (com.android.tools.build:gradle); requesting the application
+    // plugin WITH a version in :sample fails because the artifact is
+    // already on the classpath with an unknown version (attempt 23,
+    // job 100).  Declaring the version once here is the canonical
+    // Gradle pattern and also covers the Kotlin plugin below.
+    id 'com.android.application' version '8.5.2' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.22'
+}
+
+android {
+    namespace 'com.softstudio.sdkone'
+    compileSdk 34
+
+    // ABI selection (workflow_dispatch input "abi" passes -PsoftstudioAbis=...).
+    //   arm64-v8a, armeabi-v7a, or both (default for the workflow = both).
+    // Default when no property is given stays arm64-v8a, so a plain Android
+    // Studio build keeps working without the 32-bit dependencies.
+    def abis = (project.findProperty('softstudioAbis') ?: 'arm64-v8a').toString().split(',') as List
+
+    // Selectable features (workflow parameters ss_* pass -PssVideo= etc.;
+    // default 'on' = full build).  The mapping to the native build is in
+    // src/main/cpp/CMakeLists.txt (SS_* -> SS_FEATURE_* + SOFTSTUDIO_*).
+    //   video off -> VP8/VP9 + HW video + AV1/H.264 are not linked, and the
+    //     video JNI natives are absent (a call to them throws
+    //     UnsatisfiedLinkError, like audio-off in BareSip).
+    //   additiveVoice off -> the WebRTC APM + absl libs are not linked
+    //     (Medut falls back to its internal suppressor/NS/AGC).
+    //   chat off -> message.c compiles to an empty TU; incoming MESSAGE
+    //     is answered 405; medut_message_send returns ENOTSUP.
+    //   conference off -> the ss_conf aufilt is not registered.
+    //   rnnoise off -> librnnoise is not linked.
+    //   vad off -> libvad is not linked; Opus DTX stays off.
+    //   g722/amr/codec2 off -> the codec libs are not linked.
+    //   hangupWatch off -> the watcher default is off (the runtime API
+    //     can still turn it on).
+    // The Medut-core features (audio, TLS, STUN, ICE, SRTP, handover,
+    // WSS, SRV, push, telecom, pcap, transfer, adaptive Opus, presence)
+    // are always in medut.a and are gated at runtime by the facade —
+    // see DESIGN.md §6.  ss_g729 / ss_ilbc are not inputs (G.729 and
+    // iLBC are not in SoftStudio).
+    def on = { String name -> (project.findProperty(name) ?: 'on').toString() == 'on' }
+    def videoOn = on('ssVideo')
+    def videoVp8On = on('ssVideoVp8')
+    def videoVp9On = on('ssVideoVp9')
+    def hwVideoOn = on('ssHwVideo')
+    def av1On = on('ssAv1')
+    def h264On = on('ssH264')
+    def conferenceOn = on('ssConference')
+    def chatOn = on('ssChat')
+    def additiveVoiceOn = on('ssAdditiveVoice')
+    def rnnoiseOn = on('ssRnnoise')
+    def vadOn = on('ssVad')
+    def hangupWatchOn = on('ssHangupWatch')
+    def rtpTimeoutOn = on('ssRtpTimeout')
+    def g722On = on('ssG722')
+    def amrOn = on('ssAmr')
+    def codec2On = on('ssCodec2')
+    def iceRestartOn = on('ssIceRestart')
+    def rtcpFeedbackOn = on('ssRtcpFeedback')
+    def transcodeOn = on('ssTranscode')
+    def jitterBufferOn = on('ssJitterBuffer')
+    def turnOn = on('ssTurn')
+
+    defaultConfig {
+        minSdk 24
+        ndk { abiFilters(*abis) }  // spread: abiFilters takes String... varargs, a List arg does not resolve
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_shared',
+                    "-DSS_VIDEO=${videoOn ? 'ON' : 'OFF'}",
+                    "-DSS_VIDEO_VP8=${videoVp8On ? 'ON' : 'OFF'}",
+                    "-DSS_VIDEO_VP9=${videoVp9On ? 'ON' : 'OFF'}",
+                    "-DSS_HW_VIDEO=${hwVideoOn ? 'ON' : 'OFF'}",
+                    "-DSS_AV1=${av1On ? 'ON' : 'OFF'}",
+                    "-DSS_H264=${h264On ? 'ON' : 'OFF'}",
+                    "-DSS_CONFERENCE=${conferenceOn ? 'ON' : 'OFF'}",
+                    "-DSS_CHAT=${chatOn ? 'ON' : 'OFF'}",
+                    "-DSS_ADDITIVE_VOICE=${additiveVoiceOn ? 'ON' : 'OFF'}",
+                    "-DSS_RNNOISE=${rnnoiseOn ? 'ON' : 'OFF'}",
+                    "-DSS_VAD=${vadOn ? 'ON' : 'OFF'}",
+                    "-DSS_HANGUP_WATCH=${hangupWatchOn ? 'ON' : 'OFF'}",
+                    "-DSS_RTP_TIMEOUT=${rtpTimeoutOn ? 'ON' : 'OFF'}",
+                    "-DSS_G722=${g722On ? 'ON' : 'OFF'}",
+                    "-DSS_AMR=${amrOn ? 'ON' : 'OFF'}",
+                    "-DSS_CODEC2=${codec2On ? 'ON' : 'OFF'}",
+                    "-DSS_ICE_RESTART=${iceRestartOn ? 'ON' : 'OFF'}",
+                    "-DSS_RTCP_FEEDBACK=${rtcpFeedbackOn ? 'ON' : 'OFF'}",
+                    "-DSS_TRANSCODE=${transcodeOn ? 'ON' : 'OFF'}",
+                    "-DSS_JITTER_BUFFER=${jitterBufferOn ? 'ON' : 'OFF'}",
+                    "-DSS_TURN=${turnOn ? 'ON' : 'OFF'}"
+            }
+        }
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    buildFeatures {
+        prefab = true
+        buildConfig = true
+    }
+
+    externalNativeBuild {
+        cmake { path 'src/main/cpp/CMakeLists.txt' }   // CMake 3.22.1 (SDK Manager > SDK Tools > CMake) + NDK
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        encoding = 'UTF-8'
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    // The Kotlin facade (src/main/kotlin) + the Medut binding Kotlin
+    // (medut/bindings/kotlin/medut/src/main/kotlin) are one package
+    // (com.softstudio.sdkone) from two source dirs.  The C++ JNI
+    // sources are listed explicitly in src/main/cpp/CMakeLists.txt
+    // (no glob — the ref/ dir must never be compiled).
+    sourceSets {
+        main {
+            manifest.srcFile 'src/main/AndroidManifest.xml'
+            kotlin.srcDirs += 'medut/bindings/kotlin/medut/src/main/kotlin'
+        }
+    }
+
+    // Fail loudly (not silently ship a broken AAR) if the native libs for
+    // a requested ABI are missing — run build_deps.sh + build_softstudio.sh
+    // first (see ANDROID.md).
+    gradle.projectsEvaluated {
+        def medutBuild = System.getenv('SOFTSTUDIO_BUILD_DIR') ?: 'build'
+        abis.each { abi ->
+            def aFile = file("${medutBuild}/${abi}/lib/libmedut.a")
+            if (!aFile.exists()) {
+                throw new GradleException("libmedut.a missing for ${abi} in ${medutBuild}/${abi}/lib/ — run build_deps.sh + build_softstudio.sh first (see ANDROID.md).")
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.annotation:annotation:1.8.0'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.22'
+}
