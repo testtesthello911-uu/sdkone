@@ -310,7 +310,17 @@ build_webrtc_aec() {
 	local B="$SRC/build-webrtc-$abi-$$"
 	rm -rf "$B"
 	if [ "$abi" = host ]; then
-		( meson setup "$B" "$S" --prefix="$P" --libdir=lib \
+		# GCC 15 (ubuntu-latest default) cannot build the bundled
+		# abseil-cpp 20230125.1: it fails with "'uintptr_t' does not
+		# name a type" in absl/container/internal/container_memory.h
+		# (GCC 15 dropped the implicit <cstdint> include). Use
+		# gcc-12/g++-12 when installed (the workflow installs them);
+		# fall back to the default compiler otherwise.
+		local _cc="${CC:-cc}" _cxx="${CXX:-c++}"
+		if command -v gcc-12 >/dev/null 2>&1 && command -v g++-12 >/dev/null 2>&1; then
+			_cc=gcc-12; _cxx=g++-12
+		fi
+		( CC="$_cc" CXX="$_cxx" meson setup "$B" "$S" --prefix="$P" --libdir=lib \
 			-Ddefault_library=static -Dbuildtype=release \
 		  && ninja -C "$B" \
 		  && meson install -C "$B" ) >"$log" 2>&1
