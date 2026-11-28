@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The library manifest already declares INTERNET, RECORD_AUDIO,
+         FOREGROUND_SERVICE (+ PHONE_CALL), POST_NOTIFICATIONS and the
+         always-on service; they merge in from the AAR.  The sample adds
+         only what its own UI needs. -->
+    <application
+        android:allowBackup="false"
+        android:label="SoftStudio Sample"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
