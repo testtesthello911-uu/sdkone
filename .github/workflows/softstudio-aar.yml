@@ -1,0 +1,485 @@
+# SoftStudio SDK One feature-add AAR — GitHub Actions.
+#
+# Medut core + BareSip v3 features, ONE unified stack: handover, WSS, SRV
+# failover, push wake-up (RFC 8599 + FCM option), system call UI (Telecom),
+# pcap/MOS debugging, transfer, adaptive Opus + video VP8/VP9, conference,
+# G.722/AMR/Codec2, RNNoise, v6.4 watcher, additive voice (WebRTC APM) + VAD,
+# HW video, ICE restart, RTCP feedback, G.711-Opus transcoding, chat via SIP
+# MESSAGE, presence, ICE/STUN/TURN, DTLS-SRTP, jitter buffer — all build-time
+# selectable via the grouped `features` string (GHA caps inputs at 25, so the
+# 36 ss_* options travel as one comma-separated key=value string; CircleCI
+# takes them as 36 separate pipeline parameters and is the live track).
+#
+# Dispatch-only (workflow_dispatch). Two jobs:
+#   voice-test — host deps + host engine + host JNI + unit tests + APM
+#                in-path proof + real-UDP two-CLI call test (audio +
+#                video + DTMF + chat, corr >= 0.85) + SmokeTest. Runs first;
+#                the build job waits for it.
+#   build      — Android deps (per ABI) + medut.a + Gradle AAR +
+#                verify_softstudio_aar.sh (both ABIs) + sample app build
+#                (zero-Firebase proof) + artifact upload.
+#
+# The OFF build (chat OFF + video OFF, or all features off) must still build
+# cleanly; the verify script checks each OFF feature's symbols are ABSENT.
+# Retention 7 days (the 500 MB Actions-artifact limit); the AAR ships as a
+# GitHub Release asset, not an artifact.
+# The sample app builds with zero Firebase artefacts — no google-services.json,
+# no Firebase SDK dependency; its default path is the no-Firebase always-on
+# foreground service (see DESIGN.md).
+name: SoftStudio SDK One AAR
+
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: "ABI(s) to build"
+        type: choice
+        options: [both, arm64-v8a, armeabi-v7a]
+        default: both
+      voice_test:
+        description: "Run the host voice tests + real-UDP call test + SmokeTest first"
+        type: boolean
+        default: true
+      features:
+        description: "Comma-separated key=value feature list (ss_* options; all default on). Audio-only build: set video=off,chat=off."
+        type: string
+        default: "video=on,video_vp8=on,video_vp9=on,hw_video=on,av1=on,h264=on,conference=on,chat=on,additive_voice=on,rnnoise=on,vad=on,hangup_watch=on,rtp_timeout=on,g722=on,amr=on,codec2=on,ice_restart=on,rtcp_feedback=on,transcode=on,jitter_buffer=on,turn=on,audio=on,tls=on,stun=on,ice=on,srtp=on,handover=on,wss=on,srv=on,push=on,telecom=on,pcap=on,transfer=on,adaptive_opus=on,presence=on,cli_tools=on"
+
+env:
+  NDK_VERSION: 26.1.10909125
+  CMAKE_VERSION: 3.22.1
+  SOFTSTUDIO_DEPS_DIR: ${{ github.workspace }}/softstudio-deps
+  SOFTSTUDIO_BUILD_DIR: ${{ github.workspace }}/softstudio-build
+
+jobs:
+  voice-test:
+    if: inputs.voice_test
+    runs-on: ubuntu-latest
+    env:
+      SOFTSTUDIO_WORK: ${{ github.workspace }}/softstudio-work
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          # Default packages are 'tools platform-tools' — the
+          # 'tools' package no longer exists, so sdkmanager
+          # exits 1 and the step fails (proven by ON attempt 1).
+          # Install nothing here; the following steps install
+          # exactly what they need (eXosip does the same).
+          packages: ""
+      - name: Install Android platform 34 (android.jar for the SmokeTest)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" >/dev/null
+      - name: Install host build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake ninja-build meson \
+            autoconf automake libtool pkg-config libssl-dev python3 unzip \
+            >/dev/null
+      - name: Parse features
+        run: |
+          IFS=',' read -ra PAIRS <<< "${{ inputs.features }}"
+          for kv in "${PAIRS[@]}"; do
+            k="${kv%%=*}"; v="${kv#*=}"
+            u="$(echo "$k" | tr 'a-z' 'A-Z')"
+            echo "SS_${u}=${v}" >> "$GITHUB_ENV"
+            echo "SOFTSTUDIO_${u}=${v}" >> "$GITHUB_ENV"
+          done
+          echo "SOFTSTUDIO_WEBRTC_AEC=${SS_ADDITIVE_VOICE:-on}" >> "$GITHUB_ENV"
+          if [ "${SS_G722:-on}" = "on" ] || [ "${SS_JITTER_BUFFER:-on}" = "on" ]; then
+            echo "SOFTSTUDIO_SPANDSP=on" >> "$GITHUB_ENV"
+          else
+            echo "SOFTSTUDIO_SPANDSP=off" >> "$GITHUB_ENV"
+          fi
+      - name: Bootstrap Gradle (kotlinc for the SmokeTest)
+        run: |
+          ls -l ./gradlew
+          # /src uploads do NOT preserve the executable bit — gradlew
+          # arrives 644 (CircleCI attempt 1 failed here: ./gradlew was
+          # not executable, so no Gradle was downloaded and the find
+          # below failed under pipefail + set -e in under a second).
+          chmod +x ./gradlew
+          ./gradlew --version >/dev/null 2>&1 || true
+          KOTLINC_JAR="$(find "$HOME/.gradle/wrapper/dists" -name 'kotlin-compiler-embeddable-*.jar' 2>/dev/null | head -1 || true)"
+          if [ -n "$KOTLINC_JAR" ]; then echo "KOTLINC_JAR=$KOTLINC_JAR" >> "$GITHUB_ENV"; echo "kotlinc: $KOTLINC_JAR"; else echo "WARNING: kotlinc not found — the SmokeTest step will skip (the AAR Gradle build still compiles the same Kotlin)"; fi
+      - name: Build host deps + host engine + host JNI + unit tests + SmokeTest
+        env:
+          BUILD_DIR: ${{ env.SOFTSTUDIO_BUILD_DIR }}
+        run: |
+          mkdir -p "$SOFTSTUDIO_WORK"
+          chmod +x build_deps.sh build_softstudio.sh build_host_jni.sh
+          ./build_host_jni.sh 2>&1 | tee "$SOFTSTUDIO_WORK/host-jni-build.log"
+      - name: Host unit tests (watch / RNNoise / runtime control / codec / APM / video codec / conference / VAD)
+        run: |
+          B="$SOFTSTUDIO_BUILD_DIR/host/bin"
+          {
+            for t in watch_test rnnoise_test runtime_control_test codec_test apm_test video_codec_test conf_test vad_test mbuf_presz_test; do
+              echo "=== $t ==="
+              "$B/$t" || { echo "FAIL: $t"; exit 1; }
+            done
+            echo "ALL HOST UNIT TESTS PASSED"
+          } 2>&1 | tee "$SOFTSTUDIO_WORK/unit-tests.log"
+      - name: APM in-path proof (bsdk_webrtc registers, TX chain aec=webrtc)
+        run: |
+          CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          timeout 20 "$CLI" --user sip:alice@127.0.0.1 --port 15060 --no-register --external-audio --duration 3 --timeout 5 --verbose > "$SOFTSTUDIO_WORK/apm-proof.log" 2>&1 || true
+          grep -q "mdt_aufilt: bsdk_webrtc" "$SOFTSTUDIO_WORK/apm-proof.log" || { echo "FAIL: bsdk_webrtc never registered (patch #15 regression)"; cat "$SOFTSTUDIO_WORK/apm-proof.log"; exit 1; }
+          grep -q "aec=webrtc" "$SOFTSTUDIO_WORK/apm-proof.log" || { echo "FAIL: TX chain is not aec=webrtc"; cat "$SOFTSTUDIO_WORK/apm-proof.log"; exit 1; }
+          echo "APM IN PATH: bsdk_webrtc registered, TX chain aec=webrtc"
+      - name: Listener probe (raw SIP OPTIONS — attempt 5 diagnostic)
+        run: |
+          CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          # Attempt 4: the INVITE was sent but the call never
+          # established — no INCOMING on the callee, no failure
+          # response on the caller. Before running the call test,
+          # prove the callee's SIP listener + routing independently:
+          # a raw OPTIONS to the callee must get 200 OK, and one to
+          # an unknown user must get 404. If this probe fails, the
+          # listener itself is broken and the call test cannot pass.
+          LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
+          echo "probe local IP: $LOCAL_IP"
+          [ -n "$LOCAL_IP" ] || { echo "FAIL: could not determine local IP"; exit 1; }
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off --answer --timeout 25 --duration 2 --verbose > "$SOFTSTUDIO_WORK/probe-callee.log" 2>&1 &
+          PROBE_PID=$!
+          sleep 3
+          python3 - "$LOCAL_IP" <<'PYEOF'
+          import socket, sys
+          ip = sys.argv[1]
+          port = 15060
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          s.bind(('0.0.0.0', 15099))
+          s.settimeout(5)
+          def options(user):
+              return (f"OPTIONS sip:{user}@{ip}:{port} SIP/2.0\r\n"
+                      f"Via: SIP/2.0/UDP {ip}:15099;branch=z9hG4bKprobe-{user}\r\n"
+                      "Max-Forwards: 70\r\n"
+                      f"From: <sip:probe@{ip}>;tag=probe1\r\n"
+                      f"To: <sip:{user}@{ip}>\r\n"
+                      f"Call-ID: probe-{user}\r\n"
+                      "CSeq: 1 OPTIONS\r\n"
+                      f"Contact: <sip:probe@{ip}:15099>\r\n"
+                      "Content-Length: 0\r\n\r\n").encode()
+          ok = True
+          for user, want in (("alice", "200"), ("nobody", "404")):
+              s.sendto(options(user), (ip, port))
+              try:
+                  data, _ = s.recvfrom(4096)
+                  first = data.decode(errors="replace").split("\r\n")[0]
+                  print(f"OPTIONS {user}: reply: {first}")
+                  if want not in first:
+                      print(f"FAIL: expected {want} for {user}")
+                      ok = False
+              except socket.timeout:
+                  print(f"FAIL: no reply to OPTIONS {user} (timeout — listener/routing broken)")
+                  ok = False
+          sys.exit(0 if ok else 1)
+          PYEOF
+          PROBE_EXIT=$?
+          kill $PROBE_PID 2>/dev/null || true
+          wait $PROBE_PID 2>/dev/null || true
+          sleep 1
+          echo "--- probe callee log (SIP lines) ---"
+          grep -E "OPTIONS|INVITE|transport|sip:" "$SOFTSTUDIO_WORK/probe-callee.log" | head -20 || true
+          if [ "$PROBE_EXIT" != "0" ]; then echo "LISTENER PROBE FAILED — the call test cannot pass; see above"; exit 1; fi
+          echo "LISTENER PROBE PASSED (200 OK for alice, 404 for unknown user)"
+      - name: Two-CLI call test (audio + video + DTMF + chat, corr >= 0.85)
+        run: |
+          CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          # Attempt 5 is DIAGNOSTIC: --verbose on BOTH CLIs (engine
+          # log level 3 + SIP trace) so the logs show exactly where
+          # the INVITE dies. The default level 0 hid every WARN in
+          # attempts 2–4.
+          # addresses (mdt_net_ifaddr_ok rejects sa_is_loopback), so a
+          # call to 127.0.0.1 can NEVER be placed: mdt_net_laddr_for()
+          # finds no local address and the invite fails EINVAL ("sip:
+          # no local address"). That is correct production behaviour
+          # (a phone must never advertise 127.0.0.1 as Contact/RTP),
+          # so the TEST uses the runner's routable IP instead: the
+          # kernel's source address for the default route, which is
+          # guaranteed to be in the engine's address list. (CircleCI
+          # attempt 2 failed here with invite EINVAL on 127.0.0.1.)
+          LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
+          echo "call-test local IP: $LOCAL_IP"
+          [ -n "$LOCAL_IP" ] || { echo "FAIL: could not determine local IP"; exit 1; }
+          case "$LOCAL_IP" in 127.*) echo "FAIL: local IP is loopback ($LOCAL_IP)"; exit 1;; esac
+          # AEC off test-only (Belle/Sofia lesson: AEC distorts the
+          # synthetic tone); the shipped AAR keeps AEC ON, and the APM
+          # itself is proven by apm_test + the step above.
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off --video --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-callee.log" 2>&1 &
+          CALLEE_PID=$!
+          sleep 2
+          CALLER_EXIT=0
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off --video --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-caller.log" 2>&1 || CALLER_EXIT=$?
+          wait $CALLEE_PID || true
+          echo "caller exit=$CALLER_EXIT"
+          grep -E "\[RESULT\]" "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" || { echo "FAIL: no [RESULT] lines"; echo "--- SIP trace (caller TX) ---"; grep -E "^\[SIP\]" "$SOFTSTUDIO_WORK/cli-caller.log" | head -8 || true; echo "--- SIP trace (callee RX) ---"; grep -E "^\[SIP\]" "$SOFTSTUDIO_WORK/cli-callee.log" | head -8 || true; echo "--- caller (SIP/engine lines) ---"; grep -E "INVITE|Trying|Ringing|200 OK|500|486|404|call_alloc|transport|sipsess|Failed" "$SOFTSTUDIO_WORK/cli-caller.log" | tail -30 || true; echo "--- callee (SIP/engine lines) ---"; grep -E "INVITE|Trying|200 OK|500|486|404|call_alloc|transport|Incoming|answer" "$SOFTSTUDIO_WORK/cli-callee.log" | tail -30 || true; echo "--- caller tail ---"; tail -15 "$SOFTSTUDIO_WORK/cli-caller.log"; echo "--- callee tail ---"; tail -15 "$SOFTSTUDIO_WORK/cli-callee.log"; exit 1; }
+          python3 - "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" <<'PYEOF'
+          import re, sys
+          ok = True
+          for path in sys.argv[1:]:
+              text = open(path).read()
+              m = re.search(r"\[RESULT\] .*?corr=([0-9.]+).*?video_rx=(\d+).*?result=(\S+)", text)
+              if not m:
+                  print(f"FAIL {path}: no parseable [RESULT] line"); ok = False; continue
+              corr, video_rx, result = float(m.group(1)), int(m.group(2)), m.group(3)
+              print(f"{path}: corr={corr} video_rx={video_rx} result={result}")
+              if result != "PASS":
+                  print(f"FAIL {path}: result={result}"); ok = False
+              if corr < 0.85:
+                  print(f"FAIL {path}: corr {corr} < 0.85 (threshold NEVER lowered)"); ok = False
+              if video_rx < 30:
+                  print(f"FAIL {path}: video_rx {video_rx} < 30"); ok = False
+          sys.exit(0 if ok else 1)
+          PYEOF
+      - name: Transcode E2E test (G.711 <-> Opus via conference bridge)
+        run: |
+          CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          # Same LOCAL_IP + routable-IP pattern as the call test above
+          # (the engine rejects loopback, so 127.0.0.1 can never work).
+          LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
+          echo "transcode-test local IP: $LOCAL_IP"
+          [ -n "$LOCAL_IP" ] || { echo "FAIL: could not determine local IP"; exit 1; }
+          case "$LOCAL_IP" in 127.*) echo "FAIL: local IP is loopback ($LOCAL_IP)"; exit 1;; esac
+          # Endpoints first: leg 1 answers PCMU-only (8 kHz), leg 2
+          # answers Opus-only (48 kHz).  Both push the deterministic
+          # tone and measure corr on what comes back through the
+          # bridge.  AEC + RNNoise off test-only (tone distortion).
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" 2>&1 &
+          EP_PCMU_PID=$!
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-opus.log" 2>&1 &
+          EP_OPUS_PID=$!
+          sleep 2
+          # Bridge: two direct legs + conference.  It stays silent
+          # (platform null device drives both legs' TX); it injects
+          # no tone — the endpoints do, so a broken mixer cannot hide
+          # behind bridge tone.
+          BRIDGE_EXIT=0
+          "$CLI" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/transcode-bridge.log" 2>&1 || BRIDGE_EXIT=$?
+          wait $EP_PCMU_PID || true
+          wait $EP_OPUS_PID || true
+          echo "bridge exit=$BRIDGE_EXIT"
+          grep -E "\[TRANSCODE\]" "$SOFTSTUDIO_WORK/transcode-bridge.log" || { echo "FAIL: no [TRANSCODE] line"; tail -15 "$SOFTSTUDIO_WORK/transcode-bridge.log"; exit 1; }
+          [ "$BRIDGE_EXIT" = "0" ] || { echo "FAIL: bridge exit=$BRIDGE_EXIT"; tail -15 "$SOFTSTUDIO_WORK/transcode-bridge.log"; exit 1; }
+          python3 - "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" "$SOFTSTUDIO_WORK/transcode-bridge.log" <<'PYEOF'
+          import re, sys
+          ok = True
+          codecs = []
+          for path in sys.argv[1:3]:
+              text = open(path).read()
+              m = re.search(r"\[RESULT\] .*?corr=([0-9.]+).*?codec=(\S+).*?result=(\S+)", text)
+              if not m:
+                  print(f"FAIL {path}: no parseable [RESULT] line"); ok = False; continue
+              corr, codec, result = float(m.group(1)), m.group(2), m.group(3)
+              print(f"{path}: corr={corr} codec={codec} result={result}")
+              codecs.append(codec)
+              if result != "PASS":
+                  print(f"FAIL {path}: result={result}"); ok = False
+              if corr < 0.85:
+                  print(f"FAIL {path}: corr {corr} < 0.85 (threshold NEVER lowered)"); ok = False
+          if len(codecs) == 2 and codecs[0].lower() == codecs[1].lower():
+              print(f"FAIL: both legs negotiated the same codec ({codecs[0]}) — test proves nothing"); ok = False
+          btext = open(sys.argv[3]).read()
+          m = re.search(r"\[TRANSCODE\] codec1=(\S+) codec2=(\S+) members=(\d+) result=(\S+)", btext)
+          if not m or m.group(4) != "PASS" or m.group(1).lower() == m.group(2).lower():
+              print("FAIL: bridge [TRANSCODE] is not PASS with differing codecs"); ok = False
+          else:
+              print(f"bridge: codec1={m.group(1)} codec2={m.group(2)} members={m.group(3)}")
+          sys.exit(0 if ok else 1)
+          PYEOF
+      - name: VP9-over-RTP test (offer VP9 first, VP9 decodes)
+        run: |
+          CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
+          echo "vp9-test local IP: $LOCAL_IP"
+          [ -n "$LOCAL_IP" ] || { echo "FAIL: could not determine local IP"; exit 1; }
+          case "$LOCAL_IP" in 127.*) echo "FAIL: local IP is loopback ($LOCAL_IP)"; exit 1;; esac
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15080 --no-register --external-audio --aec-off --video --video-codec vp9 --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-callee.log" 2>&1 &
+          CALLEE_PID=$!
+          sleep 2
+          CALLER_EXIT=0
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15082 --no-register --external-audio --aec-off --video --video-codec vp9 --call "sip:alice@${LOCAL_IP}:15080" --dtmf 123 --chat "hello vp9" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-caller.log" 2>&1 || CALLER_EXIT=$?
+          wait $CALLEE_PID || true
+          echo "caller exit=$CALLER_EXIT"
+          grep -E "\[RESULT\]" "$SOFTSTUDIO_WORK/vp9-caller.log" "$SOFTSTUDIO_WORK/vp9-callee.log" || { echo "FAIL: no [RESULT] lines"; echo "--- caller tail ---"; tail -15 "$SOFTSTUDIO_WORK/vp9-caller.log"; echo "--- callee tail ---"; tail -15 "$SOFTSTUDIO_WORK/vp9-callee.log"; exit 1; }
+          python3 - "$SOFTSTUDIO_WORK/vp9-caller.log" "$SOFTSTUDIO_WORK/vp9-callee.log" <<'PYEOF'
+          import re, sys
+          ok = True
+          for path in sys.argv[1:]:
+              text = open(path).read()
+              # 1. SDP offer lists VP9 first: the first rtpmap for
+              # PT97 (VP9) precedes the first for PT96 (VP8).
+              i9 = text.find("a=rtpmap:97 VP9")
+              i8 = text.find("a=rtpmap:96 VP8")
+              if i9 < 0 or i8 < 0:
+                  print(f"FAIL {path}: SDP offer missing VP9 (97) or VP8 (96) rtpmap"); ok = False
+              elif i9 > i8:
+                  print(f"FAIL {path}: VP8 offered before VP9"); ok = False
+              else:
+                  print(f"{path}: SDP offer lists VP9 first")
+              # 2. VP9 negotiated and decoded: video_codec=VP9,
+              # video_rx >= 30, corr >= 0.85, result PASS.
+              m = re.search(r"\[RESULT\] .*?corr=([0-9.]+).*?video_rx=(\d+).*?video_codec=(\S+).*?result=(\S+)", text)
+              if not m:
+                  print(f"FAIL {path}: no parseable [RESULT] line"); ok = False; continue
+              corr, video_rx, vcodec, result = float(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+              print(f"{path}: corr={corr} video_rx={video_rx} video_codec={vcodec} result={result}")
+              if result != "PASS":
+                  print(f"FAIL {path}: result={result}"); ok = False
+              if corr < 0.85:
+                  print(f"FAIL {path}: corr {corr} < 0.85 (threshold NEVER lowered)"); ok = False
+              if video_rx < 30:
+                  print(f"FAIL {path}: video_rx {video_rx} < 30 (VP9 payload did not decode)"); ok = False
+              if vcodec != "VP9":
+                  print(f"FAIL {path}: negotiated video codec is {vcodec}, not VP9"); ok = False
+          sys.exit(0 if ok else 1)
+          PYEOF
+      - name: Measured voice numbers
+        run: |
+          echo "--- unit tests ---"
+          grep -E "passed, 0 failed|ALL PASSED" "$SOFTSTUDIO_WORK/unit-tests.log" || true
+          echo "--- APM proof ---"
+          grep -E "bsdk_webrtc|aec=webrtc" "$SOFTSTUDIO_WORK/apm-proof.log" | head -4 || true
+          echo "--- call test [RESULT] ---"
+          grep -E "\[RESULT\]" "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" || true
+          echo "--- transcode test ---"
+          grep -E "\[TRANSCODE\]|\[RESULT\]" "$SOFTSTUDIO_WORK/transcode-bridge.log" "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
+          echo "--- VP9 test [RESULT] ---"
+          grep -E "\[RESULT\]" "$SOFTSTUDIO_WORK/vp9-caller.log" "$SOFTSTUDIO_WORK/vp9-callee.log" || true
+          echo "--- SmokeTest ---"
+          grep -E "SmokeTest|passed, 0 failed" "$SOFTSTUDIO_WORK/host-jni-build.log" | tail -5 || true
+
+  build:
+    needs: voice-test
+    if: always() && (needs.voice-test.result == 'success' || needs.voice-test.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      SOFTSTUDIO_WORK: ${{ github.workspace }}/softstudio-work
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          # Default packages are 'tools platform-tools' — the
+          # 'tools' package no longer exists, so sdkmanager
+          # exits 1 and the step fails (proven by ON attempt 1).
+          # Install nothing here; the following steps install
+          # exactly what they need (eXosip does the same).
+          packages: ""
+      - name: Install NDK + CMake + platform 34
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}" "platforms;android-34" >/dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - name: Resolve ABI list
+        run: |
+          if [ "${{ inputs.abi }}" = "both" ]; then
+            echo "ABIS=arm64-v8a armeabi-v7a" >> "$GITHUB_ENV"
+            echo "ABIS_CSV=arm64-v8a,armeabi-v7a" >> "$GITHUB_ENV"
+            echo "ABIS_GRADLE=arm64-v8a,armeabi-v7a" >> "$GITHUB_ENV"
+          else
+            echo "ABIS=${{ inputs.abi }}" >> "$GITHUB_ENV"
+            echo "ABIS_CSV=${{ inputs.abi }}" >> "$GITHUB_ENV"
+            echo "ABIS_GRADLE=${{ inputs.abi }}" >> "$GITHUB_ENV"
+          fi
+      - name: Parse features
+        run: |
+          IFS=',' read -ra PAIRS <<< "${{ inputs.features }}"
+          for kv in "${PAIRS[@]}"; do
+            k="${kv%%=*}"; v="${kv#*=}"
+            u="$(echo "$k" | tr 'a-z' 'A-Z')"
+            echo "SS_${u}=${v}" >> "$GITHUB_ENV"
+            echo "SOFTSTUDIO_${u}=${v}" >> "$GITHUB_ENV"
+          done
+          echo "SOFTSTUDIO_WEBRTC_AEC=${SS_ADDITIVE_VOICE:-on}" >> "$GITHUB_ENV"
+          if [ "${SS_G722:-on}" = "on" ] || [ "${SS_JITTER_BUFFER:-on}" = "on" ]; then
+            echo "SOFTSTUDIO_SPANDSP=on" >> "$GITHUB_ENV"
+          else
+            echo "SOFTSTUDIO_SPANDSP=off" >> "$GITHUB_ENV"
+          fi
+      - uses: gradle/actions/setup-gradle@v4
+      # Deps AFTER setup-gradle (deps-guard lesson: its cache restore
+      # clobbered the deps dir once in the eXosip work).
+      - name: Build Android deps (APM + RNNoise + codecs + VP8/VP9)
+        env:
+          SOFTSTUDIO_ABIS: ${{ env.ABIS }}
+          BUILD_DIR: ${{ env.SOFTSTUDIO_BUILD_DIR }}
+        run: |
+          mkdir -p "$SOFTSTUDIO_WORK"
+          chmod +x build_deps.sh
+          ./build_deps.sh 2>&1 | tee "$SOFTSTUDIO_WORK/deps-android.log"
+      - name: Build the merged engine for Android (medut.a per ABI)
+        env:
+          SOFTSTUDIO_ABIS: ${{ env.ABIS }}
+          BUILD_DIR: ${{ env.SOFTSTUDIO_BUILD_DIR }}
+        run: |
+          chmod +x build_softstudio.sh
+          ./build_softstudio.sh 2>&1 | tee "$SOFTSTUDIO_WORK/engine-android-build.log"
+      - name: Build AAR (Gradle)
+        run: |
+          chmod +x ./gradlew
+          ./gradlew -c settings-sdk.gradle :assembleRelease \
+            -PsoftstudioAbis="${ABIS_GRADLE}" \
+            -PssVideo="${SS_VIDEO:-on}" -PssVideoVp8="${SS_VIDEO_VP8:-on}" -PssVideoVp9="${SS_VIDEO_VP9:-on}" \
+            -PssHwVideo="${SS_HW_VIDEO:-on}" -PssAv1="${SS_AV1:-on}" -PssH264="${SS_H264:-on}" \
+            -PssConference="${SS_CONFERENCE:-on}" -PssChat="${SS_CHAT:-on}" \
+            -PssAdditiveVoice="${SS_ADDITIVE_VOICE:-on}" -PssRnnoise="${SS_RNNOISE:-on}" -PssVad="${SS_VAD:-on}" \
+            -PssHangupWatch="${SS_HANGUP_WATCH:-on}" -PssRtpTimeout="${SS_RTP_TIMEOUT:-on}" \
+            -PssG722="${SS_G722:-on}" -PssAmr="${SS_AMR:-on}" -PssCodec2="${SS_CODEC2:-on}" \
+            -PssIceRestart="${SS_ICE_RESTART:-on}" -PssRtcpFeedback="${SS_RTCP_FEEDBACK:-on}" -PssTranscode="${SS_TRANSCODE:-on}" \
+            -PssJitterBuffer="${SS_JITTER_BUFFER:-on}" -PssTurn="${SS_TURN:-on}" \
+            2>&1 | tee "$SOFTSTUDIO_WORK/aar-build.log"
+          cp build/outputs/aar/*.aar "$GITHUB_WORKSPACE/SoftStudio-SDK.aar"
+          ls -l "$GITHUB_WORKSPACE/SoftStudio-SDK.aar"
+          sha256sum "$GITHUB_WORKSPACE/SoftStudio-SDK.aar"
+      - name: Verify AAR (markers per ABI)
+        env:
+          SOFTSTUDIO_AAR: ${{ github.workspace }}/SoftStudio-SDK.aar
+          SOFTSTUDIO_ABIS: ${{ env.ABIS_CSV }}
+        run: |
+          chmod +x verify_softstudio_aar.sh
+          SOFTSTUDIO_VIDEO="${SS_VIDEO:-on}" SOFTSTUDIO_VIDEO_VP8="${SS_VIDEO_VP8:-on}" SOFTSTUDIO_VIDEO_VP9="${SS_VIDEO_VP9:-on}" \
+          SOFTSTUDIO_HW_VIDEO="${SS_HW_VIDEO:-on}" SOFTSTUDIO_AV1="${SS_AV1:-on}" SOFTSTUDIO_H264="${SS_H264:-on}" \
+          SOFTSTUDIO_CONFERENCE="${SS_CONFERENCE:-on}" SOFTSTUDIO_CHAT="${SS_CHAT:-on}" \
+          SOFTSTUDIO_ADDITIVE_VOICE="${SS_ADDITIVE_VOICE:-on}" SOFTSTUDIO_RNNOISE="${SS_RNNOISE:-on}" SOFTSTUDIO_VAD="${SS_VAD:-on}" \
+          SOFTSTUDIO_HANGUP_WATCH="${SS_HANGUP_WATCH:-on}" SOFTSTUDIO_RTP_TIMEOUT="${SS_RTP_TIMEOUT:-on}" \
+          SOFTSTUDIO_G722="${SS_G722:-on}" SOFTSTUDIO_AMR="${SS_AMR:-on}" SOFTSTUDIO_CODEC2="${SS_CODEC2:-on}" \
+          SOFTSTUDIO_ICE_RESTART="${SS_ICE_RESTART:-on}" SOFTSTUDIO_RTCP_FEEDBACK="${SS_RTCP_FEEDBACK:-on}" SOFTSTUDIO_TRANSCODE="${SS_TRANSCODE:-on}" \
+          SOFTSTUDIO_JITTER_BUFFER="${SS_JITTER_BUFFER:-on}" SOFTSTUDIO_TURN="${SS_TURN:-on}" \
+          ./verify_softstudio_aar.sh 2>&1 | tee "$SOFTSTUDIO_WORK/verify-aar.log"
+      - name: Build the sample app (zero-Firebase proof)
+        run: |
+          # Pipeline-29 lesson (same as the CircleCI config): this step
+          # MUST pass the same -Pss* feature flags as the AAR step, or
+          # the library defaults every feature to 'on' and the sample's
+          # debug native build links video-ON JNI against the video-OFF
+          # engine (undefined mdt_video_*/ss_hw_video_* symbols).
+          ./gradlew -c settings-sdk.gradle :sample:assembleDebug \
+            -PssVideo="${SS_VIDEO:-on}" -PssVideoVp8="${SS_VIDEO_VP8:-on}" -PssVideoVp9="${SS_VIDEO_VP9:-on}" \
+            -PssHwVideo="${SS_HW_VIDEO:-on}" -PssAv1="${SS_AV1:-on}" -PssH264="${SS_H264:-on}" \
+            -PssConference="${SS_CONFERENCE:-on}" -PssChat="${SS_CHAT:-on}" \
+            -PssAdditiveVoice="${SS_ADDITIVE_VOICE:-on}" -PssRnnoise="${SS_RNNOISE:-on}" -PssVad="${SS_VAD:-on}" \
+            -PssHangupWatch="${SS_HANGUP_WATCH:-on}" -PssRtpTimeout="${SS_RTP_TIMEOUT:-on}" \
+            -PssG722="${SS_G722:-on}" -PssAmr="${SS_AMR:-on}" -PssCodec2="${SS_CODEC2:-on}" \
+            -PssIceRestart="${SS_ICE_RESTART:-on}" -PssRtcpFeedback="${SS_RTCP_FEEDBACK:-on}" -PssTranscode="${SS_TRANSCODE:-on}" \
+            -PssJitterBuffer="${SS_JITTER_BUFFER:-on}" -PssTurn="${SS_TURN:-on}" \
+            2>&1 | tee "$SOFTSTUDIO_WORK/sample-build.log"
+          echo "--- zero-Firebase check ---"
+          if grep -rni "firebase\|google-services" sample/ build.gradle settings-sdk.gradle settings.gradle 2>/dev/null; then echo "FAIL: Firebase artefacts in the sample app or its build files"; exit 1; fi
+          if [ -f sample/google-services.json ] || [ -f google-services.json ]; then echo "FAIL: google-services.json present"; exit 1; fi
+          if ./gradlew -c settings-sdk.gradle -q :sample:dependencies --configuration debugRuntimeClasspath 2>/dev/null | grep -i firebase; then echo "FAIL: Firebase in the sample dependency tree"; exit 1; fi
+          echo "PASS: sample app builds with zero Firebase artefacts"
+          ls -l sample/build/outputs/apk/debug/*.apk
+      - name: Upload AAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: softstudio-aar
+          path: SoftStudio-SDK.aar
+          retention-days: 7
