@@ -81,6 +81,11 @@ void bsdk_ev_call_closed(struct medut_call *lc,
 void bsdk_ev_call_hold(struct medut_call *lc,
                        struct medut_account *acct, bool held, bool local);
 void bsdk_ev_call_dtmf(struct medut_call *lc, char digit, bool end);
+/* The peer offered video, or changed the video on a live call.
+ * `is_upgrade` is false for the offer arriving with an incoming
+ * call, true for a re-INVITE on a live call. */
+void bsdk_ev_video_offer(struct medut_call *lc, bool offered,
+			 bool is_upgrade);
 /* One side of an offer/answer was applied.  `answer`: this SDP answered an
  * offer (for the remote side: the peer answered ours). */
 void bsdk_ev_call_sdp(struct medut_call *lc, bool remote, bool answer);

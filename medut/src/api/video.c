@@ -139,8 +139,11 @@ static void has_video_fn(void *arg)
 {
 	has_video_ctx_t *ctx = arg;
 
+	/* Negotiated video, not merely an allocated stream: a video
+	 * stream exists from the first offer on, long before anything
+	 * is negotiated — and after the peer removes video. */
 	ctx->result = ctx->lc->ec &&
-		mdt_call_video(ctx->lc->ec) != NULL;
+		mdt_call_has_negotiated_video(ctx->lc->ec);
 }
 
 
@@ -155,5 +158,37 @@ bool medut_call_has_video(medut_call_handle_t call)
 	ctx.result = false;
 
 	(void)bsdk_dispatch_sync(has_video_fn, &ctx);
+	return ctx.result;
+}
+
+
+/* ── medut_call_offer_has_video ───────────────────────────────────────── */
+
+typedef struct {
+	struct medut_call *lc;
+	bool result;
+} offer_has_video_ctx_t;
+
+
+static void offer_has_video_fn(void *arg)
+{
+	offer_has_video_ctx_t *ctx = arg;
+
+	ctx->result = ctx->lc->ec &&
+		mdt_call_offer_has_video(ctx->lc->ec);
+}
+
+
+bool medut_call_offer_has_video(medut_call_handle_t call)
+{
+	offer_has_video_ctx_t ctx;
+
+	if (!call)
+		return false;
+
+	ctx.lc = call;
+	ctx.result = false;
+
+	(void)bsdk_dispatch_sync(offer_has_video_fn, &ctx);
 	return ctx.result;
 }

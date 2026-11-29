@@ -200,6 +200,8 @@ void medut_config_init(medut_config_t *cfg)
 	/* Ask the peer for in-band FEC.  Our own redundancy then follows the
 	 * loss it reports (adapt.c) while opus_expected_loss_pct stays 0. */
 	cfg->opus.fec              = true;
+	/* opus_fec_min_pct and opus_expected_loss_pct default to 0 from
+	 * memset: no floor, and FEC switched with the link. */
 	/* mic_gain_db and speaker_gain_db default to 0.0f (unity) from memset */
 
 	/* Degraded-link handling.  Stats polling is on by default because
@@ -290,6 +292,11 @@ int medut_init(const medut_config_t *cfg)
 
 	BSDK_TRACE("[bsdk] step 1: deep_copy\n");
 	bsdk_cfg_deep_copy(&g_bsdk.cfg, cfg, &g_bsdk);
+
+	/* Clamp the FEC floor to the top band: a floor above 25% is the
+	 * same 25%.  (The runtime setter clamps the same way.) */
+	if (g_bsdk.cfg.opus_fec_min_pct > 25u)
+		g_bsdk.cfg.opus_fec_min_pct = 25u;
 
 	list_init(&g_bsdk.ev_queue);
 	list_init(&g_bsdk.accounts);

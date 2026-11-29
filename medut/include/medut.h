@@ -381,6 +381,11 @@ typedef enum {
 	/** The ICE liveness state of a call's media path changed — see
 	 *  medut_ice_state_t.  Payload: medut_ev_ice_state_t. */
 	MEDUT_EV_ICE_STATE,
+	/** The peer offered video, or changed the video on a live call —
+	 *  see medut_ev_video_offer_t.  Payload: medut_ev_video_offer_t.
+	 *  Appended, never inserted: the numeric values of every earlier
+	 *  event type are stable. */
+	MEDUT_EV_VIDEO_OFFER,
 } medut_event_type_t;
 
 /* ── Network handover ─────────────────────────────────────────────────────── */
@@ -489,6 +494,31 @@ typedef struct {
 	float                    rtt_ms;
 	medut_error_t          error;      /* MEDUT_OK unless FAILED */
 } medut_ev_ice_state_t;
+
+/**
+ * Video offer (MEDUT_EV_VIDEO_OFFER).
+ *
+ * `offered` is what the peer's SDP offers now: true when its video
+ * m-line is live (non-zero port, a format, direction other than
+ * inactive), false when it offers audio-only or removes video.
+ * `is_upgrade` is false for the offer that arrives with an incoming
+ * call (before MEDUT_EV_INCOMING_CALL's answer) and true for a
+ * re-INVITE on a live call.  A peer that answers OUR re-INVITE with
+ * video does not produce this event — the answer is not its offer;
+ * read medut_call_has_video() after the call is established instead.
+ * A peer that answers our re-INVITE by rejecting video produces no
+ * event either; has_video stays false.
+ *
+ * Fires only on a change of the offered state: an incoming offer with
+ * video, a mid-call upgrade to video, or a mid-call downgrade away
+ * from it.  The negotiated state is what medut_call_has_video()
+ * reports; this event is the offer, which precedes it.
+ */
+typedef struct {
+	medut_call_handle_t call;
+	bool                  offered;
+	bool                  is_upgrade;
+} medut_ev_video_offer_t;
 
 /* ── Event payload structs ────────────────────────────────────────────────── */
 /**
@@ -808,6 +838,7 @@ typedef struct {
 		medut_ev_quality_alert_t     quality_alert;
 		medut_ev_network_t           network;
 		medut_ev_ice_state_t         ice;
+		medut_ev_video_offer_t       video_offer;
 	} u;
 } medut_event_t;
 
@@ -1260,6 +1291,28 @@ typedef struct {
 	 * for it nor send it.
 	 */
 	uint32_t  opus_expected_loss_pct;
+
+	/**
+	 * Minimum Opus FEC redundancy, percent, once FEC is active.
+	 * 0 (default) = no floor: the automatic level follows the loss
+	 * alone (5/10/15/20/25, see above).
+	 *
+	 * A floor never turns FEC on by itself — on a clean link, where
+	 * FEC is off, the level stays 0 and the link pays nothing — and it
+	 * never overrides congestion (FEC still drops to 0 while the link
+	 * is congested, since redundancy only adds to it).  It only lifts
+	 * the level while FEC is already active: e.g. a floor of 12 sends
+	 * 12% redundancy on a 2% link instead of 5%.  The stats tick
+	 * reports the floored level as `fec_level_pct`.
+	 *
+	 * A pinned `opus_expected_loss_pct` is an explicit override and
+	 * the floor does not raise it.  `opus.fec = false` turns FEC off
+	 * entirely, floor or not.  Clamped to 0..25 (BSDK_FEC_MAX_PCT)
+	 * at init and at every runtime set.  Set at start through this
+	 * field, or at runtime with medut_set_opus_fec_min_pct() — e.g.
+	 * 12 on Wi-Fi, 25 on mobile.
+	 */
+	uint32_t  opus_fec_min_pct;
 
 	/**
 	 * Re-REGISTER immediately when a keepalive probe fails.  Default true.
@@ -1863,8 +1916,21 @@ MEDUT_EXPORT int medut_call_set_video(medut_call_handle_t call,
 /** Send a re-INVITE with the current SDP (watcher refresh, 20 s). */
 MEDUT_EXPORT int medut_call_reinvite(medut_call_handle_t call);
 
-/** True while the call has an active video stream. */
+/** True when this call negotiated a video stream — a video codec is
+ *  set in either direction (send, receive, or both).  False while the
+ *  call is only offered video, or after the peer removes it.  See
+ *  medut_call_offer_has_video() for the offer, which precedes the
+ *  negotiation. */
 MEDUT_EXPORT bool medut_call_has_video(medut_call_handle_t call);
+
+/** True when the peer's latest SDP offers video on this call: its
+ *  video m-line is live (non-zero port, a format, direction other
+ *  than inactive).  Readable from ringing on — before the call is
+ *  answered, and on a live call after a re-INVITE — where
+ *  medut_call_has_video() is still false because nothing is
+ *  negotiated yet.  False in an OFF build (no video stream exists)
+ *  and when the peer offers audio-only. */
+MEDUT_EXPORT bool medut_call_offer_has_video(medut_call_handle_t call);
 
 /* ── SoftStudio audio conference (mixminus) ───────────────────────────────
  *
@@ -2294,6 +2360,14 @@ MEDUT_EXPORT int medut_call_set_bitrate(medut_call_handle_t call,
 MEDUT_EXPORT void medut_set_adaptive_bitrate(bool enabled,
                                                   uint32_t min_bps,
                                                   uint32_t max_bps);
+
+/**
+ * Minimum Opus FEC redundancy at runtime, percent — see
+ * cfg.opus_fec_min_pct.  Clamped to 0..25.  Takes effect on the next
+ * stats tick / encoder update; a call that is not yet sending FEC is
+ * unaffected until FEC activates on it.
+ */
+MEDUT_EXPORT void medut_set_opus_fec_min_pct(uint32_t pct);
 
 /**
  * Send a keepalive/reachability probe (SIP OPTIONS) for one account now.

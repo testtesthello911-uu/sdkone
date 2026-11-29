@@ -187,9 +187,11 @@ done
 echo "==> build_host_jni.sh done (${HOST_BUILD}/bin, ${HOST_BUILD}/jni)"
 
 # --- JVM SmokeTest --------------------------------------------------------
-# Compiles the real Kotlin facade + binding (36 .kt files) + SmokeTest.kt
-# with the Gradle distribution's embedded kotlinc, against android.jar +
-# kotlin-stdlib, then runs it with libsdkone.so on the library path.
+# Compiles the real Kotlin facade + binding (36 .kt files) + the Java
+# camera helper (VideoCamera.java, jointly — Call.attachCamera takes
+# it) + SmokeTest.kt with the Gradle distribution's embedded kotlinc,
+# against android.jar + kotlin-stdlib, then runs it with libsdkone.so
+# on the library path.
 # If no kotlinc is found, SKIP with a clear message (the JNI lib is
 # still verified by the symbol check + the CLI; the AAR's Gradle build
 # compiles the same Kotlin against the same .so on CI).
@@ -240,11 +242,12 @@ else
   mkdir -p "${SMOKE_OUT}"
   KT_SRCS=$(find "${SDK_DIR}/src/main/kotlin" \
     "${SDK_DIR}/medut/bindings/kotlin" -name "*.kt" 2>/dev/null)
+  JAVA_SRCS=$(find "${SDK_DIR}/src/main/java" -name "*.java" 2>/dev/null)
   # shellcheck disable=SC2086
   "${JAVA_BIN}" -cp "${KOTLINC_JAR}:${STDLIB_JAR}:${TROVE_JAR:-}:${ANNOTATIONS_JAR:-}" \
     org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -cp "${STDLIB_JAR}:${ANDROID_JAR}:${ANDROIDX_JAR}" -d "${SMOKE_OUT}" \
-    ${KT_SRCS} "${SDK_DIR}/src/test/kotlin/SmokeTest.kt" \
+    ${KT_SRCS} ${JAVA_SRCS} "${SDK_DIR}/src/test/kotlin/SmokeTest.kt" \
     || { echo "SmokeTest compile FAILED" >&2; exit 1; }
   "${JAVA_BIN}" -Djava.library.path="${HOST_BUILD}/jni" \
     -cp "${SMOKE_OUT}:${STDLIB_JAR}" SmokeTestKt \

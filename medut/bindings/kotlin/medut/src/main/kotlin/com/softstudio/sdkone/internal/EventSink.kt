@@ -177,6 +177,14 @@ internal object EventSink {
                 error = SdkOneError.fromRaw(r.error),
             )
 
+            EventType.VIDEO_OFFER -> {
+                val call = registry.call(r.call)
+                // Remember the offer on the call: the app reads it
+                // from the call even if it missed the event.
+                call?.videoOffered = r.offered
+                SdkOneEvent.VideoOffer(call, r.offered, r.is_upgrade)
+            }
+
             else -> SdkOneEvent.Unknown(r.type)
         }
     }

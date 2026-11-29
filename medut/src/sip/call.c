@@ -1327,6 +1327,61 @@ int mdt_call_set_video(struct mdt_call *call, bool enabled)
 }
 
 
+/**
+ * Negotiated video: a video codec is set in either direction.  A
+ * stream that merely exists (allocated, offered, or answered
+ * inactive) is not negotiated — this is what medut_call_has_video()
+ * promises.
+ */
+bool mdt_call_has_negotiated_video(struct mdt_call *call)
+{
+#ifdef SOFTSTUDIO_VIDEO
+	struct mdt_video *v = call ? call->video : NULL;
+
+	return v && (mdt_video_tx_codec(v) != NULL ||
+		     mdt_video_rx_codec(v) != NULL);
+#else
+	(void)call;
+	return false;
+#endif
+}
+
+
+/**
+ * Offered video: the peer's latest SDP carries a live video m-line
+ * (non-zero port, at least one remote format, direction other than
+ * inactive).  Readable from ringing on — the offer is decoded before
+ * the incoming event — and on a live call after a re-INVITE.  This
+ * is the offer, not the negotiation: a codec we cannot use still
+ * counts as offered here, and whether we took it is
+ * mdt_call_has_negotiated_video().
+ */
+bool mdt_call_offer_has_video(struct mdt_call *call)
+{
+#ifdef SOFTSTUDIO_VIDEO
+	struct mdt_video *v;
+	const struct sdp_media *m;
+	const struct list *lst;
+
+	if (!call || !(v = call->video))
+		return false;
+
+	m = mdt_stream_sdpmedia(mdt_video_strm(v));
+	if (!m)
+		return false;
+
+	if (sdp_media_rdir(m) == SDP_INACTIVE)
+		return false;
+
+	lst = sdp_media_format_lst(m, false);
+	return lst && !list_isempty(lst);
+#else
+	(void)call;
+	return false;
+#endif
+}
+
+
 int mdt_call_sdp_get(const struct mdt_call *call, struct mbuf **descp, bool offer)
 {
 	if (!call)
@@ -1630,6 +1685,9 @@ static int sipsess_offer_handler(struct mbuf **descp,
 		const struct sdp_media *m =
 			mdt_stream_sdpmedia(mdt_audio_strm(call->audio));
 		const enum sdp_dir old_rdir = sdp_media_rdir(m);
+		/* Negotiated video before this offer: the transition
+		 * detector below compares against it. */
+		const bool had_video = mdt_call_has_negotiated_video(call);
 		call->got_offer = true;
 
 		/* Decode SDP Offer */
@@ -1648,6 +1706,21 @@ static int sipsess_offer_handler(struct mbuf **descp,
 			MDT_WARN("call: reinvite - update media failed/rejected"
 				" (%m)\n", err);
 			return err;
+		}
+
+		/* Peer offer changed the video state — upgrade or
+		 * downgrade — on a live call.  The initial INVITE is not
+		 * ESTABLISHED yet, so it never fires here: the incoming
+		 * offer is reported by the INCOMING event site instead. */
+		if (call->state == MDT_CALL_ESTABLISHED) {
+			const bool now_video =
+				mdt_call_has_negotiated_video(call);
+			if (now_video != had_video) {
+				struct medut_call *lc = bsdk_call_find(call);
+				if (lc)
+					bsdk_ev_video_offer(lc, now_video,
+							    true);
+			}
 		}
 	}
 
@@ -1674,6 +1747,9 @@ static int sipsess_answer_handler(const struct sip_msg *msg, void *arg)
 	bool held;
 	const struct sdp_media *m = mdt_stream_sdpmedia(mdt_audio_strm(call->audio));
 	const enum sdp_dir old_rdir = sdp_media_rdir(m);
+	/* Negotiated video before this answer: the transition detector
+	 * below compares against it. */
+	const bool had_video = mdt_call_has_negotiated_video(call);
 
 	MDT_MAGIC_CHECK(call);
 
@@ -1701,6 +1777,21 @@ static int sipsess_answer_handler(const struct sip_msg *msg, void *arg)
 	err = update_media(call);
 	if (err)
 		return err;
+
+	/* Our re-INVITE's answer changed the video state — our
+	 * setVideo(true) accepted, or our setVideo(false) applied — on a
+	 * live call.  The initial INVITE's 200 OK is not ESTABLISHED yet,
+	 * so it never fires here: the app reads hasVideo after the call
+	 * is established instead.  A rejection produces no event; the
+	 * state simply does not change. */
+	if (call->state == MDT_CALL_ESTABLISHED) {
+		const bool now_video = mdt_call_has_negotiated_video(call);
+		if (now_video != had_video) {
+			struct medut_call *lc = bsdk_call_find(call);
+			if (lc)
+				bsdk_ev_video_offer(lc, now_video, true);
+		}
+	}
 
 	return 0;
 }

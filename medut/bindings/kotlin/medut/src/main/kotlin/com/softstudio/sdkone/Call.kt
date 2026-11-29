@@ -54,6 +54,20 @@ class Call internal constructor(
      *  state is local, not the far end's doing.  Telecom reports it so. */
     @Volatile internal var endRequestedLocally = false
 
+    /** This side placed the call as video ([Account.callVideo]). */
+    @Volatile var videoRequested = false
+        internal set
+
+    /** The peer offered video on this call — the incoming offer, or a
+     *  re-INVITE upgrade; set from [SdkOneEvent.VideoOffer].  For an
+     *  outgoing video call this stays false: we offered, the peer did
+     *  not — read [hasVideo] after the call is established instead. */
+    @Volatile var videoOffered = false
+        internal set
+
+    /** The camera attached to this call, if any. */
+    @Volatile private var attachedCamera: VideoCamera? = null
+
     override fun toString() = "Call($remoteUri, $state)"
 
     internal fun update(newState: CallState) {
@@ -81,6 +95,16 @@ class Call internal constructor(
     fun answer() {
         SdkOne.platform?.onCallStarting(this)
         perform("medut_call_answer") { Native.callAnswer(it) }
+    }
+
+    /** Answer an incoming video call audio-only: video is switched off
+     *  for this call first (best-effort — a failure to switch it off
+     *  never blocks the answer) and the call is answered.  The answer
+     *  still carries the video m-line, marked inactive, so a
+     *  standards-compliant peer must not send video. */
+    fun answerAudioOnly() {
+        runCatching { setVideo(false) }
+        answer()
     }
 
     /** End the call (BYE, or CANCEL while it is being set up).  A no-op on a
@@ -199,6 +223,64 @@ class Call internal constructor(
 
     /** Encoder bit rate in bps; 0 returns to the negotiated rate. */
     fun setBitrate(bps: Int) = perform("medut_call_set_bitrate") { Native.callSetBitrate(it, bps) }
+
+    // ── Video ────────────────────────────────────────────────────────────
+
+    /**
+     * Add video to this call, or remove it: the direction flips and a
+     * re-INVITE goes out; the change takes effect when the peer
+     * answers it — watch [SdkOneEvent.VideoOffer] or read [hasVideo].
+     * Throws on an OFF build (no video stream) and when the call has
+     * no dialog yet.
+     */
+    fun setVideo(enabled: Boolean) =
+        perform("medut_call_set_video") { Native.callSetVideo(it, enabled) }
+
+    /** True when this call negotiated a video stream — a video codec is
+     *  set in either direction.  False while the call is only offered
+     *  video, or after the peer removes it. */
+    val hasVideo: Boolean
+        get() = runCatching { read("medut_call_has_video") { Native.callHasVideo(it) } }.getOrDefault(false)
+
+    /** True when the peer's latest SDP offers video on this call —
+     *  readable from ringing on, before the call is answered, where
+     *  [hasVideo] is still false because nothing is negotiated yet. */
+    val offerHasVideo: Boolean
+        get() = runCatching { read("medut_call_offer_has_video") { Native.callOfferHasVideo(it) } }.getOrDefault(false)
+
+    /** Video counters for this call:
+     *  `"video=1;enabled=..;frames_tx=..;frames_rx=..;packets_rx=..;fir=..;pli=..;"`.
+     *  Returns `"video=0;"` when there is no video (OFF build,
+     *  audio-only call).  Never throws. */
+    fun videoStats(): String =
+        runCatching { SoftStudio.getVideoStats(handle) }.getOrDefault("video=0;")
+
+    /**
+     * Attach the camera to this call, or detach it with null.  The
+     * camera pushes its I420 frames into this call's encoder; a
+     * camera attached here before is detached first (its frames stop).
+     * The camera itself is started/stopped by the app
+     * ([VideoCamera.open] / [VideoCamera.close]); this only routes its
+     * frames.  Pure routing, so it is safe to call in an OFF build —
+     * the frames simply never flow there.
+     */
+    fun attachCamera(camera: VideoCamera?) {
+        val prev = attachedCamera
+        attachedCamera = camera
+        if (prev != null && prev !== camera) prev.setCall(0)
+        camera?.setCall(handle)
+    }
+
+    /**
+     * Receive decoded remote frames.  Engine-wide, not per call: the
+     * frames carry the call handle, so one listener serves all calls;
+     * pass null to clear it.  The app renders them — the SDK provides
+     * no renderer (use a Surface/TextureView).  Throws
+     * [UnsatisfiedLinkError] in an OFF build, like the other
+     * video natives.
+     */
+    fun setRemoteFrameListener(listener: VideoFrameListener?) =
+        SoftStudio.videoSetFrameListener(listener)
 
     // ── Observability ────────────────────────────────────────────────────
 

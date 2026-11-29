@@ -75,6 +75,13 @@ internal object Native {
     @JvmStatic external fun callSetBitrate(call: Long, bps: Int): Int
     @JvmStatic external fun callRecordStart(call: Long, path: String): Int
     @JvmStatic external fun callRecordStop(call: Long): Int
+
+    // Video, per call (sdkone_jni.c; defined in BOTH builds — OFF
+    // returns ENOTSUP / false instead of throwing).
+    @JvmStatic external fun callSetVideo(call: Long, enabled: Boolean): Int
+    @JvmStatic external fun callHasVideo(call: Long): Boolean
+    @JvmStatic external fun callOfferHasVideo(call: Long): Boolean
+    @JvmStatic external fun videoSetEnabled(on: Boolean): Boolean
     @JvmStatic external fun audioMute(call: Long, on: Boolean): Int
     @JvmStatic external fun audioIsMuted(call: Long): Boolean
     @JvmStatic external fun audioMuteRx(call: Long, on: Boolean): Int
@@ -91,6 +98,7 @@ internal object Native {
     @JvmStatic external fun setJitterBuffer(minMs: Int, maxMs: Int)
     @JvmStatic external fun setJitterBufferType(type: Int)
     @JvmStatic external fun setAdaptiveBitrate(on: Boolean, minBps: Int, maxBps: Int)
+    @JvmStatic external fun setOpusFecMinPct(pct: Int)
     @JvmStatic external fun audioListInputDevices(): Array<String?>
     @JvmStatic external fun audioListOutputDevices(): Array<String?>
     @JvmStatic external fun audioSetInputDevice(name: String?): Int

@@ -118,6 +118,23 @@ class Account internal constructor(
         return call
     }
 
+    /**
+     * Place a video call: the INVITE carries a video m-line, and the
+     * call is marked [Call.videoRequested].  Video is enabled for the
+     * engine first (best-effort: in an OFF build it stays off and the
+     * call still goes out).  If the peer answers audio-only, the call
+     * stays up as audio — read [Call.hasVideo] after it is
+     * established, or watch for [SdkOneEvent.VideoOffer].  The camera
+     * is the app's: attach it with [Call.attachCamera] once the call
+     * is up.
+     */
+    fun callVideo(uri: String): Call {
+        runCatching { Native.videoSetEnabled(true) }
+        val call = call(uri)
+        call.videoRequested = true
+        return call
+    }
+
     /** Send a SIP MESSAGE.  [contentType] null means "text/plain". */
     @JvmOverloads
     fun sendMessage(to: String, body: String, contentType: String? = null) =

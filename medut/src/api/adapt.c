@@ -145,15 +145,31 @@ static bool fec_auto(void)
 	return g_bsdk.cfg.opus.fec && !g_bsdk.cfg.opus_expected_loss_pct;
 }
 
-/* The expected loss this call's encoder is sized for, followed or pinned. */
-static uint32_t fec_level_now(const struct medut_call *lc)
+/* The expected loss this call's encoder is sized for, followed or pinned.
+ *
+ * Exposed (not static) only so test/unit/test_fmtp_bitrate.c can exercise
+ * the floor directly — every caller is in this file. */
+uint32_t bsdk_adapt_fec_level_now(const struct medut_call *lc)
 {
+	/* FEC off is off, floor or not: without this, a floor would
+	 * report (and, in auto mode, send) redundancy the app explicitly
+	 * disabled with opus.fec = false. */
+	if (!g_bsdk.cfg.opus.fec)
+		return 0;
+
 	if (!fec_auto())
 		return g_bsdk.cfg.opus_expected_loss_pct;
 
 	/* On a link whose loss follows the bitrate, redundancy only adds to
 	 * the congestion (bitrate_tick()). */
-	return lc->fec.active && !lc->adapt_congested ? lc->fec.level : 0;
+	if (!lc->fec.active || lc->adapt_congested)
+		return 0;
+
+	/* The floor lifts the level while FEC is already active; it never
+	 * turns FEC on by itself.  A pinned value is an explicit override
+	 * and is returned untouched above. */
+	uint32_t floor = g_bsdk.cfg.opus_fec_min_pct;
+	return lc->fec.level > floor ? lc->fec.level : floor;
 }
 
 /* ── fmtp rewriting ──────────────────────────────────────────────────────── */
@@ -272,14 +288,14 @@ int bsdk_adapt_apply_bitrate(struct medut_call *lc, uint32_t bitrate)
 	 * would reset it.  Off means the flag itself is off, not just a 0%
 	 * budget. */
 	if (fec_auto()) {
-		if (!fec_level_now(lc)) {
+		if (!bsdk_adapt_fec_level_now(lc)) {
 			err = bsdk_adapt_fmtp_set(nofec, sizeof(nofec), params,
 			                          "useinbandfec", 0);
 			if (err)
 				return err;
 			params = nofec;
 		}
-		loss = (int32_t)fec_level_now(lc);
+		loss = (int32_t)bsdk_adapt_fec_level_now(lc);
 	}
 
 	err = mdt_call_encoder_set(lc->ec, params, loss);
@@ -533,8 +549,8 @@ static void bitrate_tick(struct medut_call *lc,
 		         lc->fec.smooth <= lc->adapt_step_loss * (2.f / 3.f)) {
 			lc->adapt_congested = true;
 			lc->fec_applied     = false;   /* re-apply without FEC */
-			/* A pinned level stays set (fec_level_now()); the
-			 * encoder just codes no FEC at the rates below the
+			/* A pinned level stays set (bsdk_adapt_fec_level_now());
+			 * the encoder just codes no FEC at the rates below the
 			 * floor. */
 			MDT_INFO("Medut: congested at %u bps (loss %.1f%%, "
 			     "%.1f%% before): %s\n",
@@ -765,7 +781,7 @@ bool bsdk_adapt_fec_status(const struct medut_call *lc, uint32_t *level)
 	if (!fmt_param_get(&params, "useinbandfec", &v) || pl_u32(&v) != 1)
 		return false;
 
-	lvl = fec_level_now(lc);
+	lvl = bsdk_adapt_fec_level_now(lc);
 	if (level)
 		*level = lvl;
 	return lvl > 0;
@@ -913,6 +929,29 @@ void medut_set_adaptive_bitrate(bool enabled, uint32_t min_bps,
 	adaptcfg_ctx_t ctx = { .enabled = enabled, .min_bps = min_bps,
 	                       .max_bps = max_bps };
 	(void)bsdk_dispatch_sync(set_adaptive_fn, &ctx);
+}
+
+/* ── Opus FEC floor ─────────────────────────────────────────────────────── */
+
+typedef struct {
+	uint32_t pct;
+} fecmin_ctx_t;
+
+
+static void set_fec_min_fn(void *arg)
+{
+	fecmin_ctx_t *ctx = arg;
+
+	/* Clamp to the top band: a floor above 25% is the same 25%. */
+	g_bsdk.cfg.opus_fec_min_pct = ctx->pct > BSDK_FEC_MAX_PCT
+		? BSDK_FEC_MAX_PCT : ctx->pct;
+}
+
+
+void medut_set_opus_fec_min_pct(uint32_t pct)
+{
+	fecmin_ctx_t ctx = { .pct = pct };
+	(void)bsdk_dispatch_sync(set_fec_min_fn, &ctx);
 }
 
 /* ── Per-call RTP timeout ────────────────────────────────────────────────── */

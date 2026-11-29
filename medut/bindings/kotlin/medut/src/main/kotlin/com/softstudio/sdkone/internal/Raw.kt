@@ -70,6 +70,7 @@ internal class RawConfig {
     @JvmField var adapt_loss_up_pct = 0f
     @JvmField var adapt_recover_ticks = 0
     @JvmField var opus_expected_loss_pct = 0
+    @JvmField var opus_fec_min_pct = 0
     @JvmField var net_monitor_interval_s = 0
     @JvmField var net_settle_ms = 0
     @JvmField var net_reinvite_calls = false
@@ -218,6 +219,8 @@ internal class RawEvent {
     @JvmField var local_type = 0
     @JvmField var remote_type = 0
     @JvmField var rtt_ms = 0f
+    @JvmField var offered = false
+    @JvmField var is_upgrade = false
 }
 
 /** Argument holder for medut_account_set_ice_servers(). */
@@ -242,4 +245,5 @@ internal object EventType {
     const val NETWORK = 14
     const val TRANSFER_FAILED = 15
     const val ICE_STATE = 16
+    const val VIDEO_OFFER = 17
 }

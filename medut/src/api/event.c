@@ -143,6 +143,7 @@ qev_clone(struct medut_queued_event *old)
 		break;
 	case MEDUT_EV_QUALITY_ALERT:
 	case MEDUT_EV_CALL_DTMF:
+	case MEDUT_EV_VIDEO_OFFER:
 		/* no string fields */
 		break;
 	case MEDUT_EV_NETWORK:
@@ -761,6 +762,22 @@ void bsdk_ev_call_dtmf(struct medut_call *lc, char digit, bool end)
 	ev.type = MEDUT_EV_CALL_DTMF;
 	ev.u.dtmf.call  = lc;
 	ev.u.dtmf.digit = digit;
+
+	bsdk_event_post(&ev);
+}
+
+void bsdk_ev_video_offer(struct medut_call *lc, bool offered,
+			 bool is_upgrade)
+{
+	medut_event_t ev = {0};
+
+	if (!lc)
+		return;
+
+	ev.type = MEDUT_EV_VIDEO_OFFER;
+	ev.u.video_offer.call       = lc;
+	ev.u.video_offer.offered    = offered;
+	ev.u.video_offer.is_upgrade = is_upgrade;
 
 	bsdk_event_post(&ev);
 }

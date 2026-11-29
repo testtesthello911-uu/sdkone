@@ -239,6 +239,64 @@ static void test_fec_band_hysteresis(void)
 	expect_level(0.5f, 25, 5);    /* far below: down in one step */
 }
 
+/* ── FEC floor (bsdk_adapt_fec_level_now) ──────────────────────────────── */
+
+/* The floor (opus_fec_min_pct) lifts the automatic level while FEC is
+ * already active; it never turns FEC on, never overrides congestion,
+ * and never raises a pinned level. */
+static void expect_now(bool fec_on, uint32_t pinned, uint32_t floor,
+		       bool active, uint32_t level, bool congested,
+		       uint32_t want)
+{
+	struct medut_call lc;
+
+	memset(&lc, 0, sizeof(lc));
+	lc.fec.active = active;
+	lc.fec.level = level;
+	lc.adapt_congested = congested;
+	memset(&g_bsdk.cfg, 0, sizeof(g_bsdk.cfg));
+	g_bsdk.cfg.opus.fec = fec_on;
+	g_bsdk.cfg.opus_expected_loss_pct = pinned;
+	g_bsdk.cfg.opus_fec_min_pct = floor;
+
+	uint32_t got = bsdk_adapt_fec_level_now(&lc);
+	CHECK(got == want,
+	      "fec now(fec %d, pinned %u, floor %u, active %d, level %u,"
+	      " congested %d): got %u, want %u",
+	      fec_on, pinned, floor, active, level, congested, got, want);
+}
+
+static void test_fec_floor(void)
+{
+	/* No floor: the automatic level passes through. */
+	expect_now(true, 0, 0, true, 5, false, 5);
+	expect_now(true, 0, 0, true, 25, false, 25);
+
+	/* Floor lifts a low active level, leaves a higher one alone. */
+	expect_now(true, 0, 12, true, 5, false, 12);
+	expect_now(true, 0, 12, true, 10, false, 12);
+	expect_now(true, 0, 12, true, 15, false, 15);
+	expect_now(true, 0, 25, true, 5, false, 25);
+
+	/* The floor never turns FEC on by itself. */
+	expect_now(true, 0, 12, false, 0, false, 0);
+	expect_now(true, 0, 25, false, 5, false, 0);
+
+	/* Congestion still releases FEC entirely, floor or not. */
+	expect_now(true, 0, 12, true, 15, true, 0);
+	expect_now(true, 0, 25, true, 25, true, 0);
+
+	/* FEC off is off, floor or not. */
+	expect_now(false, 0, 12, true, 15, false, 0);
+	expect_now(false, 0, 25, true, 25, false, 0);
+
+	/* A pinned level is an explicit override: the floor does not
+	 * raise it. */
+	expect_now(true, 5, 12, true, 5, false, 5);
+	expect_now(true, 20, 12, true, 20, false, 20);
+	expect_now(true, 25, 12, true, 25, false, 25);
+}
+
 /* ── FEC on/off (bsdk_adapt_fec_update) ──────────────────────────────────── */
 
 /* One receiver report every 5 s, 250 packets sent in between, and
@@ -440,6 +498,7 @@ int main(void)
 	test_overflow_rejected();
 	test_fec_bands();
 	test_fec_band_hysteresis();
+	test_fec_floor();
 	test_fec_off_on_clean_and_light_loss();
 	test_fec_borderline_needs_two_reports();
 	test_fec_isolated_spikes_stay_off();

@@ -217,6 +217,7 @@ static atomic_int g_video_tx;      /* frames pushed */
 static atomic_int g_video_rx;      /* frames delivered by the peer */
 static atomic_int g_video_frozen;  /* a > 1 s RX gap was seen */
 static atomic_int g_video_resumed; /* a frame arrived after a gap */
+static atomic_int g_video_offered; /* MEDUT_EV_VIDEO_OFFER seen (offered=1) */
 static atomic_int g_video_done;    /* set by main: stop pushing */
 static pthread_mutex_t g_vid_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct timespec g_vid_last_rx;
@@ -1068,6 +1069,25 @@ static void event_handler(const medut_event_t *ev, void *ud)
 		}
 		break;
 
+#ifdef SOFTSTUDIO_VIDEO
+	case MEDUT_EV_VIDEO_OFFER:
+		/* The video-offer event (v12): the incoming offer, or a
+		 * mid-call upgrade/downgrade.  has_video is still false
+		 * on the incoming offer — nothing is negotiated until we
+		 * answer — while offer_has_video is already true. */
+		printf("[VIDEO] Offer: offered=%d is_upgrade=%d has_video=%d "
+		       "offer_has_video=%d\n",
+		       ev->u.video_offer.offered ? 1 : 0,
+		       ev->u.video_offer.is_upgrade ? 1 : 0,
+		       medut_call_has_video(ev->u.video_offer.call) ? 1 : 0,
+		       medut_call_offer_has_video(ev->u.video_offer.call)
+			       ? 1 : 0);
+		fflush(stdout);
+		if (ev->u.video_offer.offered)
+			atomic_store(&g_video_offered, 1);
+		break;
+#endif
+
 	default:
 		break;
 	}
@@ -1847,16 +1867,18 @@ int main(int argc, char *argv[])
 #ifdef SOFTSTUDIO_VIDEO
 		else if (!g_conf_mode && g_video) {
 			/* Both sides push and both receive.  The callee
-			 * must also have seen the caller's mid-call
-			 * toggle: a freeze (> 1 s with no frames) and a
-			 * resume afterwards.  The caller never sees a
+			 * must also have seen the caller's video offer
+			 * (MEDUT_EV_VIDEO_OFFER, v12) and the caller's
+			 * mid-call toggle: a freeze (> 1 s with no frames)
+			 * and a resume afterwards.  The caller never sees a
 			 * freeze (the callee does not toggle). */
 			if (atomic_load(&g_video_tx) == 0 ||
 			    atomic_load(&g_video_rx) < 30)
 				result = 1;
 			else if (g_answer &&
 				 (!atomic_load(&g_video_frozen) ||
-				  !atomic_load(&g_video_resumed)))
+				  !atomic_load(&g_video_resumed) ||
+				  !atomic_load(&g_video_offered)))
 				result = 1;
 			else
 				result = 0;
@@ -1916,7 +1938,7 @@ int main(int argc, char *argv[])
 		       "rx=%u tx=%u"
 #ifdef SOFTSTUDIO_VIDEO
 		       " video_tx=%d video_rx=%d video_frozen=%d "
-		       "video_resumed=%d video_codec=%s"
+		       "video_resumed=%d video_codec=%s video_offered=%d"
 #endif
 		       " result=%s\n",
 		       g_dtmf_rx, g_chat_received ? 1 : 0,
@@ -1941,6 +1963,7 @@ int main(int argc, char *argv[])
 		       atomic_load(&g_video_frozen),
 		       atomic_load(&g_video_resumed),
 		       g_video_codec_neg[0] ? g_video_codec_neg : "?",
+		       atomic_load(&g_video_offered),
 #endif
 		       result == 0 ? "PASS" : "FAIL");
 		fflush(stdout);

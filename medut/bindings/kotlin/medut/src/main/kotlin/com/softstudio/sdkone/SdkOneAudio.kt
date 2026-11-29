@@ -52,6 +52,14 @@ class SdkOneAudio internal constructor() {
     fun setAdaptiveBitrate(enabled: Boolean, minBps: Int = 0, maxBps: Int = 0) =
         gate.read(null, "medut_set_adaptive_bitrate") { Native.setAdaptiveBitrate(enabled, minBps, maxBps) }
 
+    /** Minimum Opus FEC redundancy in percent, once FEC is active
+     *  (0 = no floor; clamped to 0..25).  Takes effect on the next
+     *  stats tick / encoder update — e.g. 12 on Wi-Fi, 25 on mobile.
+     *  A floor never turns FEC on by itself, never overrides
+     *  congestion, and never raises a pinned expected loss. */
+    fun setOpusFecMinPct(pct: Int) =
+        gate.read(null, "medut_set_opus_fec_min_pct") { Native.setOpusFecMinPct(pct) }
+
     fun inputDevices(): List<AudioDevice> =
         gate.read(null, "medut_audio_list_input_devices") { devices(Native.audioListInputDevices()) }
 

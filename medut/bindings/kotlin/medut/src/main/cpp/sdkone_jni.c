@@ -385,6 +385,7 @@ static void fill_config(JNIEnv *env, jobject o, medut_config_t *c,
 	c->adapt_loss_up_pct      = get_f(env, o, "adaptLossUpPct");
 	c->adapt_recover_ticks    = (uint32_t)get_i(env, o, "adaptRecoverTicks");
 	c->opus_expected_loss_pct = (uint32_t)get_i(env, o, "opusExpectedLossPct");
+	c->opus_fec_min_pct       = (uint32_t)get_i(env, o, "opusFecMinPct");
 
 	c->net_monitor_interval_s = (uint32_t)get_i(env, o, "netMonitorIntervalSeconds");
 	c->net_settle_ms          = (uint32_t)get_i(env, o, "netSettleMs");
@@ -544,6 +545,7 @@ static void fill_raw_config(JNIEnv *env, jobject o, const medut_config_t *c)
 	SET_F(o, c, adapt_loss_up_pct);
 	SET_I(o, c, adapt_recover_ticks);
 	SET_I(o, c, opus_expected_loss_pct);
+	SET_I(o, c, opus_fec_min_pct);
 	SET_I(o, c, net_monitor_interval_s);
 	SET_I(o, c, net_settle_ms);
 	SET_Z(o, c, net_reinvite_calls);
@@ -786,6 +788,13 @@ static void fill_raw_event(JNIEnv *env, jobject o, const medut_event_t *ev)
 		SET_S(o, p, remote_addr);
 		SET_F(o, p, rtt_ms);
 		SET_I(o, p, error);
+		break;
+	}
+	case MEDUT_EV_VIDEO_OFFER: {
+		const medut_ev_video_offer_t *p = &ev->u.video_offer;
+		SET_H(o, p, call);
+		SET_Z(o, p, offered);
+		SET_Z(o, p, is_upgrade);
 		break;
 	}
 	default:
@@ -1393,6 +1402,40 @@ JNIEXPORT jint FN(callSetBitrate)(JNIEnv *env, jclass cls, jlong c, jint bps)
 	return medut_call_set_bitrate(H(c), (uint32_t)bps);
 }
 
+/* ── Video (per call) ───────────────────────────────────────────────────── */
+/* These reference only medut_call_set_video / medut_call_has_video /
+ * medut_call_offer_has_video / medut_video_set_enabled, all of which
+ * api/video.c provides in BOTH builds (OFF: ENOTSUP / false) — so
+ * these JNI functions are always defined, unlike the SoftStudio.*
+ * video natives, which are #ifdef'd out when video is off. */
+
+JNIEXPORT jint FN(callSetVideo)(JNIEnv *env, jclass cls, jlong c,
+			       jboolean enabled)
+{
+	(void)env; (void)cls;
+	return medut_call_set_video(H(c), enabled);
+}
+
+JNIEXPORT jboolean FN(callHasVideo)(JNIEnv *env, jclass cls, jlong c)
+{
+	(void)env; (void)cls;
+	return medut_call_has_video(H(c));
+}
+
+JNIEXPORT jboolean FN(callOfferHasVideo)(JNIEnv *env, jclass cls, jlong c)
+{
+	(void)env; (void)cls;
+	return medut_call_offer_has_video(H(c));
+}
+
+JNIEXPORT jboolean FN(videoSetEnabled)(JNIEnv *env, jclass cls,
+				       jboolean on)
+{
+	(void)env; (void)cls;
+	medut_video_set_enabled(on);
+	return medut_video_enabled();
+}
+
 JNIEXPORT jint FN(audioMute)(JNIEnv *env, jclass cls, jlong c, jboolean on)
 {
 	(void)env; (void)cls;
@@ -1479,6 +1522,12 @@ JNIEXPORT void FN(setAdaptiveBitrate)(JNIEnv *env, jclass cls, jboolean on,
 {
 	(void)env; (void)cls;
 	medut_set_adaptive_bitrate(on, (uint32_t)min_bps, (uint32_t)max_bps);
+}
+
+JNIEXPORT void FN(setOpusFecMinPct)(JNIEnv *env, jclass cls, jint pct)
+{
+	(void)env; (void)cls;
+	medut_set_opus_fec_min_pct((uint32_t)pct);
 }
 
 /* Devices as a flat String[]: name, description, "1"/"0" (default) per

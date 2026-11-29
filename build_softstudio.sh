@@ -158,6 +158,8 @@ check_symbols() { # check_symbols <medut.a> <abi>
   local missing=0
   for sym in medut_init medut_call_invite medut_call_hangup \
              medut_conference_create medut_video_set_enabled \
+             medut_call_has_video medut_call_offer_has_video \
+             medut_set_opus_fec_min_pct \
              ss_vad_is_voiced ss_conf_create; do
     if ! grep -q " T ${sym}$\| T _${sym}$" "${symfile}"; then
       echo "MISSING symbol ${sym} in ${a} (${abi})" >&2

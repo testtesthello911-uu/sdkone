@@ -20,9 +20,14 @@
  * kotlin-stdlib; the full facade + binding sources are compiled with
  * it (36 .kt files) so the test exercises the real classes.
  */
+import com.softstudio.sdkone.Call
+import com.softstudio.sdkone.CallState
 import com.softstudio.sdkone.JitterBufferType
+import com.softstudio.sdkone.SdkOneEvent
+import com.softstudio.sdkone.SdkOneException
 import com.softstudio.sdkone.SdkOneSettings
 import com.softstudio.sdkone.SoftStudio
+import com.softstudio.sdkone.internal.Native
 
 fun main() {
     var passed = 0
@@ -66,6 +71,28 @@ fun main() {
 
     check("smoke.hw_probe_host", SoftStudio.hwVideoProbe() == 0)
     check("smoke.voice_inactive", !SoftStudio.isVoiceActive())
+
+    // Video API, no engine (a fake Call with handle 0: every read
+    // fails closed, never crashes).  Native.videoSetEnabled works
+    // pre-init (ON: returns the new state; OFF: false, no throw).
+    run {
+        val videoOn = runCatching { Native.videoSetEnabled(true) }.getOrDefault(false)
+        println("  videoSetEnabled(true)=$videoOn videoFeature=${map["video"]}")
+        check("video.setEnabled_matches_feature", videoOn == (map["video"] == 1))
+        val fake = Call(0L, 0L, null, CallState.RINGING, false, "sip:fake@invalid", null)
+        check("video.fake_hasVideo_false", !fake.hasVideo)
+        check("video.fake_offerHasVideo_false", !fake.offerHasVideo)
+        check("video.fake_stats", fake.videoStats() == "video=0;")
+        check("video.fake_setVideo_throws",
+            runCatching { fake.setVideo(true) }.exceptionOrNull() is SdkOneException)
+        check("video.fake_answerAudioOnly_throws",
+            runCatching { fake.answerAudioOnly() }.exceptionOrNull() is SdkOneException)
+        val offer = SdkOneEvent.VideoOffer(fake, offered = true, isUpgrade = false)
+        check("video.offer_roundtrip",
+            offer == SdkOneEvent.VideoOffer(fake, offered = true, isUpgrade = false) &&
+                offer.call == fake && offer.offered && !offer.isUpgrade)
+        check("video.fake_videoRequested", !fake.videoRequested && !fake.videoOffered)
+    }
 
     // SdkOneSettings.applyAutoBest() — setter call order + final state, via
     // a recording backend (no engine needed: the real backend would throw

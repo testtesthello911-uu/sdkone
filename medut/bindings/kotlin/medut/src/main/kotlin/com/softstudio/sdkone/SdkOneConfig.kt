@@ -144,6 +144,12 @@ data class SdkOneConfig(
     val adaptLossUpPct: Float = CDefaults.c.adapt_loss_up_pct,
     val adaptRecoverTicks: Int = CDefaults.c.adapt_recover_ticks,
     val opusExpectedLossPct: Int = CDefaults.c.opus_expected_loss_pct,
+    /** Minimum Opus FEC redundancy in percent, once FEC is active
+     *  (0 = no floor; clamped to 0..25).  A floor never turns FEC on
+     *  by itself and never overrides congestion; a pinned
+     *  [opusExpectedLossPct] is an explicit override the floor does
+     *  not raise.  Runtime: [SdkOneAudio.setOpusFecMinPct]. */
+    val opusFecMinPct: Int = CDefaults.c.opus_fec_min_pct,
 
     // Network handover
     /** Built-in interface poll.  The Android start sets 0, since its own

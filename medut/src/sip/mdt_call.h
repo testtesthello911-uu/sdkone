@@ -72,6 +72,10 @@ int mdt_call_hold(struct mdt_call *call, bool hold);
 /* SoftStudio video (src/media/ss_video.c) */
 struct mdt_video *mdt_call_video(struct mdt_call *call);
 int mdt_call_set_video(struct mdt_call *call, bool enabled);
+/* True when a video codec is negotiated in either direction. */
+bool mdt_call_has_negotiated_video(struct mdt_call *call);
+/* True when the peer's latest SDP offers video (live video m-line). */
+bool mdt_call_offer_has_video(struct mdt_call *call);
 
 int mdt_call_sdp_get(const struct mdt_call *call, struct mbuf **descp, bool offer);
 bool mdt_call_refresh_allowed(const struct mdt_call *call);

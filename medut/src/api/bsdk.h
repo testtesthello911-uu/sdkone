@@ -805,6 +805,11 @@ int  bsdk_adapt_fmtp_set(char *buf, size_t sz, const char *src,
 /* Redundancy level (%) while FEC is on, for a smoothed peer loss and the
  * level applied now.  Exposed for the same test. */
 uint32_t bsdk_adapt_fec_level(float loss_pct, uint32_t cur);
+/* The expected loss this call's encoder is sized for, followed or pinned:
+ * the automatic level with the opus_fec_min_pct floor applied, the pinned
+ * opus_expected_loss_pct, or 0 when FEC is off, inactive, or congested.
+ * Exposed for the same test. */
+uint32_t bsdk_adapt_fec_level_now(const struct medut_call *lc);
 /* Feed the FEC state one stats tick: our sent count, the peer's cumulative
  * loss, highest received sequence and RTT from its last receiver report, and
  * the time.  Returns true

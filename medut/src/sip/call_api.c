@@ -59,6 +59,16 @@ static void call_event_handler(struct mdt_call *call, enum mdt_call_event ev,
 		 * MEDUT_EV_SDP_NEGOTIATION reports the first one too). */
 		if (mdt_call_got_offer(call))
 			bsdk_ev_call_sdp(bsdk_call_find(call), true, false);
+		/* The INVITE's offer was decoded before this event: if the
+		 * peer offered video, say so now — the app decides whether
+		 * to answer with video or audio-only.  has_video is still
+		 * false at this point: nothing is negotiated until we
+		 * answer. */
+		if (mdt_call_offer_has_video(call)) {
+			struct medut_call *lc = bsdk_call_find(call);
+			if (lc)
+				bsdk_ev_video_offer(lc, true, false);
+		}
 		break;
 
 	/* 183 with SDP is reported as ringing, as 180 is. */

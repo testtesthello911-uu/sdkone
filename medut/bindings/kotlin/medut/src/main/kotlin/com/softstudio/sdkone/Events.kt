@@ -146,6 +146,23 @@ sealed interface SdkOneEvent {
         val error: SdkOneError?,
     ) : SdkOneEvent
 
+    /**
+     * The peer offered video, or changed the video on a live call.
+     *
+     * `offered` is what the peer's SDP offers now.  `isUpgrade` is
+     * false for the offer arriving with an incoming call and true for
+     * a re-INVITE on a live call.  Answering a video offer with
+     * [Call.answer] takes the video; [Call.answerAudioOnly] declines
+     * it and answers audio-only.  A peer that answers OUR re-INVITE
+     * produces no event — read [Call.hasVideo] after the call is
+     * established instead.
+     */
+    data class VideoOffer(
+        override val call: Call?,
+        val offered: Boolean,
+        val isUpgrade: Boolean,
+    ) : SdkOneEvent
+
     /** An event type newer than this binding. */
     data class Unknown(val type: Int) : SdkOneEvent
 }
