@@ -35,11 +35,52 @@
 #define LIMITER_MAX       ((int16_t)(LIMITER_THRESHOLD * 32767.0f))
 
 
+/* The limiter is stateless (no per-call state), but the aufilt chain
+ * requires every update handler to allocate a state: aufilt_setup()
+ * dereferences it unconditionally (encst->af = af) and appends it to
+ * the chain list.  An update that returns 0 without allocating
+ * segfaults the callee at answer time (CI voice-test, v14 attempt 2)
+ * — the first setup that reaches the limiter dereferences NULL.
+ * So each direction gets an (empty) state with a destructor that
+ * unlinks it from the chain, like every other aufilt. */
+struct ss_limiter_enc {
+	struct mdt_aufilt_enc_st base;
+};
+
+struct ss_limiter_dec {
+	struct mdt_aufilt_dec_st base;
+};
+
+static void enc_destructor(void *arg)
+{
+	struct ss_limiter_enc *st = arg;
+
+	list_unlink(&st->base.le);
+}
+
+static void dec_destructor(void *arg)
+{
+	struct ss_limiter_dec *st = arg;
+
+	list_unlink(&st->base.le);
+}
+
+
 static int encode_update(struct mdt_aufilt_enc_st **stp, void **ctx,
 			 const struct mdt_aufilt *af, struct mdt_aufilt_prm *prm,
 			 const struct mdt_audio *au)
 {
-	(void)stp; (void)ctx; (void)af; (void)prm; (void)au;
+	struct ss_limiter_enc *st;
+	(void)ctx; (void)af; (void)prm; (void)au;
+
+	if (!stp)
+		return EINVAL;
+
+	st = mem_zalloc(sizeof(*st), enc_destructor);
+	if (!st)
+		return ENOMEM;
+
+	*stp = (struct mdt_aufilt_enc_st *)st;
 	return 0;
 }
 
@@ -48,7 +89,17 @@ static int decode_update(struct mdt_aufilt_dec_st **stp, void **ctx,
 			 const struct mdt_aufilt *af, struct mdt_aufilt_prm *prm,
 			 const struct mdt_audio *au)
 {
-	(void)stp; (void)ctx; (void)af; (void)prm; (void)au;
+	struct ss_limiter_dec *st;
+	(void)ctx; (void)af; (void)prm; (void)au;
+
+	if (!stp)
+		return EINVAL;
+
+	st = mem_zalloc(sizeof(*st), dec_destructor);
+	if (!st)
+		return ENOMEM;
+
+	*stp = (struct mdt_aufilt_dec_st *)st;
 	return 0;
 }
 
