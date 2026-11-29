@@ -368,9 +368,12 @@ static void fill_config(JNIEnv *env, jobject o, medut_config_t *c,
 
 	c->sip_timer_b_ms        = (uint32_t)get_i(env, o, "sipTimerBMs");
 	c->sip_timer_f_ms        = (uint32_t)get_i(env, o, "sipTimerFMs");
+	/* v14 (L2-F1): sessionExpiresSeconds / sessionMinSeSeconds are
+	 * NOT copied — they are reserved no-ops (no RFC 4028 refresher
+	 * exists, nothing reads them).  sessionTimerEnabled IS copied:
+	 * its only consumer is the unanswered-incoming-call timeout
+	 * (media/config.c: local_timeout = enabled ? 120 s : off). */
 	c->session_timer_enabled = get_z(env, o, "sessionTimerEnabled");
-	c->session_expires_s     = (uint32_t)get_i(env, o, "sessionExpiresSeconds");
-	c->session_min_se_s      = (uint32_t)get_i(env, o, "sessionMinSeSeconds");
 
 	c->stats_interval_ms      = (uint32_t)get_i(env, o, "statsIntervalMs");
 	c->mos_method             = (medut_mos_method_t)get_enum(env, o, "mosMethod", SIG_E("MosMethod"));
@@ -1728,6 +1731,48 @@ JNIEXPORT void FN(setAdaptiveBitrate)(JNIEnv *env, jclass cls, jboolean on,
 {
 	(void)env; (void)cls;
 	medut_set_adaptive_bitrate(on, (uint32_t)min_bps, (uint32_t)max_bps);
+}
+
+/* ── Conference (v14, L1-A1) ─────────────────────────────────────────────
+ * App-usable merge: create a conference, add established calls by
+ * handle; the engine cross-feeds their audio (mixminus).  The C API
+ * (medut_conference_*) existed but had no JNI/Kotlin surface, so the
+ * app could not merge calls (mergeCallsIntoConference() = false).
+ * Create needs no engine (ss_conf_create only touches the global
+ * list); add/remove dispatch onto re_main like call hold. */
+JNIEXPORT jint FN(conferenceCreate)(JNIEnv *env, jclass cls, jlongArray out)
+{
+	(void)cls;
+	medut_conf_handle_t h = NULL;
+	int err = medut_conference_create(&h);
+	jlong v = J(h);
+	(*env)->SetLongArrayRegion(env, out, 0, 1, &v);
+	return err;
+}
+
+JNIEXPORT void FN(conferenceDestroy)(JNIEnv *env, jclass cls, jlong c)
+{
+	(void)env; (void)cls;
+	medut_conference_destroy(H(c));
+}
+
+JNIEXPORT jint FN(conferenceAddCall)(JNIEnv *env, jclass cls, jlong c, jlong call)
+{
+	(void)env; (void)cls;
+	return medut_conference_add_call(H(c), H(call));
+}
+
+JNIEXPORT jint FN(conferenceRemoveCall)(JNIEnv *env, jclass cls, jlong c,
+					jlong call)
+{
+	(void)env; (void)cls;
+	return medut_conference_remove_call(H(c), H(call));
+}
+
+JNIEXPORT jint FN(conferenceMemberCount)(JNIEnv *env, jclass cls, jlong c)
+{
+	(void)env; (void)cls;
+	return (jint)medut_conference_member_count(H(c));
 }
 
 JNIEXPORT void FN(setOpusFecMinPct)(JNIEnv *env, jclass cls, jint pct)

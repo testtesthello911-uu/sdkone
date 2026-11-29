@@ -123,8 +123,28 @@ data class SdkOneConfig(
     // SIP timers
     val sipTimerBMs: Int = CDefaults.c.sip_timer_b_ms,
     val sipTimerFMs: Int = CDefaults.c.sip_timer_f_ms,
+    /**
+     * NOT a session timer.  No Session-Expires is ever sent (no RFC 4028
+     * refresher exists in the engine) — this flag's only effect is the
+     * unanswered-incoming-call timeout: 120 s when true, off when false
+     * (see `medut_config_t.session_timer_enabled`).  Kept under this
+     * name for source compatibility; do not read it as "session timers
+     * are on".
+     */
     val sessionTimerEnabled: Boolean = CDefaults.c.session_timer_enabled,
+    /**
+     * No-op, reserved.  No Session-Expires is ever sent (no RFC 4028
+     * refresher exists in the engine), so this value is never read —
+     * setting it changes nothing.  Kept for source compatibility.
+     */
+    @Deprecated("No-op, reserved: no Session-Expires is ever sent.", level = DeprecationLevel.WARNING)
     val sessionExpiresSeconds: Int = CDefaults.c.session_expires_s,
+    /**
+     * No-op, reserved.  No Session-Expires is ever sent (no RFC 4028
+     * refresher exists in the engine), so this value is never read —
+     * setting it changes nothing.  Kept for source compatibility.
+     */
+    @Deprecated("No-op, reserved: no Session-Expires is ever sent.", level = DeprecationLevel.WARNING)
     val sessionMinSeSeconds: Int = CDefaults.c.session_min_se_s,
 
     // Quality / observability

@@ -169,7 +169,7 @@ ${CC} ${CFLAGS} -I"${JAVA_HOME}/include" -I"${JAVA_HOME}/include/linux" \
 
 # --- host unit tests ------------------------------------------------------
 for _t in watch_test rnnoise_test runtime_control_test codec_test apm_test video_codec_test \
-          conf_test vad_test mbuf_presz_test adapt_test transcode_test jbuf_wrap_test dns_pin_test latency_test; do
+          conf_test vad_test mbuf_presz_test adapt_test transcode_test jbuf_wrap_test dns_pin_test latency_test offer_test; do
   _src="${SDK_DIR}/src/test/c/${_t}.c"
   [[ -f "${_src}" ]] || { echo "SKIP ${_t} (no ${_src})"; continue; }
   echo "==> ${_t}"

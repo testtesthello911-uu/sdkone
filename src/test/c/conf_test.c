@@ -182,7 +182,14 @@ int main(void)
 	       rms(tx, FR20), tone_corr(tx, FR20, 660.0));
 	check("conf.mix_B_into_A", tone_corr(tx, FR20, 660.0) > 0.9);
 
-	/* 3. A TX = 440 Hz + B's 660 Hz tap -> both tones present. */
+	/* 3. A TX = 440 Hz + B's 660 Hz tap -> both tones present.
+	 * (v14 commit 7: the FIFO consumes each tap exactly once,
+	 * so case 2's mix already ate B's first 660 frame — tap a
+	 * fresh one here.  In the non-transcode build the re-tap
+	 * just overwrites the latest frame, same result.) */
+	tone(rx, FR20, 660.0, 8000.0);
+	auframe_init(&af, AUFMT_S16LE, rx, FR20, SRATE, 1);
+	check("conf.decode_B2", ss_conf_filter.dech(decB, &af) == 0);
 	tone(tx, FR20, 440.0, 8000.0);
 	auframe_init(&af, AUFMT_S16LE, tx, FR20, SRATE, 1);
 	check("conf.encode_A2", ss_conf_filter.ench(encA, &af) == 0);
@@ -417,6 +424,265 @@ int main(void)
 		mem_deref(enc);
 		mem_deref(dec);
 		ss_conf_destroy(c2);
+		enc = NULL;
+		dec = NULL;
+		c2 = NULL;
+
+#ifdef SOFTSTUDIO_TRANSCODE
+		/* 10. Same-rate drift: the FIFO consumes each RX sample
+		 * exactly once, in order (v14 commit 7 — the fix for
+		 * CI attempt 6 OFF: two one-frame slips in the
+		 * verdict window from the old "latest frame" path
+		 * repeating/skipping whole 20 ms frames when the RX
+		 * tap and TX mix clocks drift).  B's RX is a RAMP
+		 * (sample k has value (k % 20000) - 10000, so every
+		 * sample is unique and in-order consumption is
+		 * checkable); taps and mix ticks are interleaved
+		 * unevenly (3 taps / 3 mixes / 1 mix with an empty
+		 * FIFO / 2 taps / 2 mixes / 1 tap / 1 mix / 3 taps /
+		 * 4 mixes).  A mix tick with an empty FIFO must
+		 * produce SILENCE (a 20 ms hole), never a repeat of
+		 * the last frame — the old code failed exactly here
+		 * (it re-mixed rx_buf).  Every non-silent mixed
+		 * frame must be the next 960 consecutive ramp
+		 * samples, and at the end everything tapped must
+		 * have been consumed exactly once. */
+		{
+			struct medut_conf *c3 = NULL;
+			struct mdt_aufilt_enc_st *enc10 = NULL;
+			struct mdt_aufilt_dec_st *dec10 = NULL;
+			int16_t tap[960], out[960];
+			size_t tapped = 0, consumed = 0;
+			int silent_ticks = 0, ok = 1;
+			size_t t;
+
+			/* Fill `tap` with ramp samples [base, base+960). */
+			/* (inline: value(k) = (k % 20000) - 10000) */
+			check("conf.x10_create",
+			      ss_conf_create(&c3) == 0 && c3 != NULL);
+			check("conf.x10_add_A",
+			      ss_conf_add_call(c3, AU_A) == 0);
+			check("conf.x10_add_B",
+			      ss_conf_add_call(c3, AU_B) == 0);
+			check("conf.x10_enc",
+			      ss_conf_filter.encupdh(&enc10, &ctx,
+						     &ss_conf_filter,
+						     &prm, AU_A) == 0 &&
+			      enc10 != NULL);
+			check("conf.x10_dec",
+			      ss_conf_filter.decupdh(&dec10, &ctx,
+						     &ss_conf_filter,
+						     &prm, AU_B) == 0 &&
+			      dec10 != NULL);
+
+			/* Tap frames 0,1,2 (samples 0..2879). */
+			for (t = 0; t < 3 && ok; t++) {
+				size_t i;
+				for (i = 0; i < 960; i++)
+					tap[i] = (int16_t)
+						(((tapped + i) % 20000)
+						 - 10000);
+				auframe_init(&af, AUFMT_S16LE, tap,
+					     960, 48000, 1);
+				if (ss_conf_filter.dech(dec10,
+							&af) != 0)
+					ok = 0;
+				tapped += 960;
+			}
+			/* Mix ticks 1-3: expect 0..959, 960..1919,
+			 * 1920..2879.  Mix tick 4: FIFO empty -> must
+			 * be silence, NOT a repeat of frame 2. */
+			for (t = 0; t < 4 && ok; t++) {
+				size_t i;
+				int silent = 1;
+				memset(out, 0, sizeof(out));
+				auframe_init(&af, AUFMT_S16LE, out,
+					     960, 48000, 1);
+				if (ss_conf_filter.ench(enc10,
+							&af) != 0) {
+					ok = 0;
+					break;
+				}
+				for (i = 0; i < 960; i++) {
+					if (out[i] != 0) {
+						silent = 0;
+						break;
+					}
+				}
+				if (silent) {
+					silent_ticks++;
+					/* A skip is only legal when
+					 * nothing was buffered. */
+					if (tapped != consumed)
+						ok = 0;
+					continue;
+				}
+				for (i = 0; i < 960; i++) {
+					if (out[i] != (int16_t)
+					    (((consumed + i) % 20000)
+					     - 10000)) {
+						ok = 0;
+						break;
+					}
+				}
+				consumed += 960;
+			}
+			/* Tap frames 3,4 (2880..4799); mix ticks 5,6. */
+			for (t = 0; t < 2 && ok; t++) {
+				size_t i;
+				for (i = 0; i < 960; i++)
+					tap[i] = (int16_t)
+						(((tapped + i) % 20000)
+						 - 10000);
+				auframe_init(&af, AUFMT_S16LE, tap,
+					     960, 48000, 1);
+				if (ss_conf_filter.dech(dec10,
+							&af) != 0)
+					ok = 0;
+				tapped += 960;
+			}
+			for (t = 0; t < 2 && ok; t++) {
+				size_t i;
+				int silent = 1;
+				memset(out, 0, sizeof(out));
+				auframe_init(&af, AUFMT_S16LE, out,
+					     960, 48000, 1);
+				if (ss_conf_filter.ench(enc10,
+							&af) != 0) {
+					ok = 0;
+					break;
+				}
+				for (i = 0; i < 960; i++) {
+					if (out[i] != 0) {
+						silent = 0;
+						break;
+					}
+				}
+				if (silent) {
+					silent_ticks++;
+					if (tapped != consumed)
+						ok = 0;
+					continue;
+				}
+				for (i = 0; i < 960; i++) {
+					if (out[i] != (int16_t)
+					    (((consumed + i) % 20000)
+					     - 10000)) {
+						ok = 0;
+						break;
+					}
+				}
+				consumed += 960;
+			}
+			/* Tap frame 5 (4800..5759); mix tick 7. */
+			{
+				size_t i;
+				for (i = 0; i < 960; i++)
+					tap[i] = (int16_t)
+						(((tapped + i) % 20000)
+						 - 10000);
+				auframe_init(&af, AUFMT_S16LE, tap,
+					     960, 48000, 1);
+				if (ss_conf_filter.dech(dec10, &af) != 0)
+					ok = 0;
+				tapped += 960;
+			}
+			if (ok) {
+				size_t i;
+				int silent = 1;
+				memset(out, 0, sizeof(out));
+				auframe_init(&af, AUFMT_S16LE, out,
+					     960, 48000, 1);
+				if (ss_conf_filter.ench(enc10, &af) != 0)
+					ok = 0;
+				else {
+					for (i = 0; i < 960; i++) {
+						if (out[i] != 0) {
+							silent = 0;
+							break;
+						}
+					}
+					if (silent) {
+						silent_ticks++;
+						if (tapped != consumed)
+							ok = 0;
+					}
+					else {
+						for (i = 0; i < 960; i++) {
+							if (out[i] !=
+							    (int16_t)
+							    (((consumed + i)
+							      % 20000)
+							     - 10000)) {
+								ok = 0;
+								break;
+							}
+						}
+						consumed += 960;
+					}
+				}
+			}
+			/* Tap frames 6,7,8 (5760..8639); mix ticks
+			 * 8,9,10 consume them, tick 11 must be
+			 * silence (FIFO empty again). */
+			for (t = 0; t < 3 && ok; t++) {
+				size_t i;
+				for (i = 0; i < 960; i++)
+					tap[i] = (int16_t)
+						(((tapped + i) % 20000)
+						 - 10000);
+				auframe_init(&af, AUFMT_S16LE, tap,
+					     960, 48000, 1);
+				if (ss_conf_filter.dech(dec10,
+							&af) != 0)
+					ok = 0;
+				tapped += 960;
+			}
+			for (t = 0; t < 4 && ok; t++) {
+				size_t i;
+				int silent = 1;
+				memset(out, 0, sizeof(out));
+				auframe_init(&af, AUFMT_S16LE, out,
+					     960, 48000, 1);
+				if (ss_conf_filter.ench(enc10,
+							&af) != 0) {
+					ok = 0;
+					break;
+				}
+				for (i = 0; i < 960; i++) {
+					if (out[i] != 0) {
+						silent = 0;
+						break;
+					}
+				}
+				if (silent) {
+					silent_ticks++;
+					if (tapped != consumed)
+						ok = 0;
+					continue;
+				}
+				for (i = 0; i < 960; i++) {
+					if (out[i] != (int16_t)
+					    (((consumed + i) % 20000)
+					     - 10000)) {
+						ok = 0;
+						break;
+					}
+				}
+				consumed += 960;
+			}
+			printf("  drift: tapped=%zu consumed=%zu "
+			       "silent_ticks=%d\\n",
+			       tapped, consumed, silent_ticks);
+			check("conf.x10_exactly_once_in_order",
+			      ok && tapped == 8640 && consumed == 8640);
+			check("conf.x10_empty_fifo_is_silence",
+			      ok && silent_ticks == 2);
+			mem_deref(enc10);
+			mem_deref(dec10);
+			ss_conf_destroy(c3);
+		}
+#endif /* SOFTSTUDIO_TRANSCODE */
 	}
 
 	libre_close();

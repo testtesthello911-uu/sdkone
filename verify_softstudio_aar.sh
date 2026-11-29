@@ -226,8 +226,14 @@ for so in $(find "$WORK/so" -name 'libsdkone.so'); do
 	# Conference
 	need "${SOFTSTUDIO_CONFERENCE:-on}" "ss_conf_create" "Conference (ss_conf)" "$SYM"
 	need "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_SoftStudio_conferenceCreate" "SoftStudio.conferenceCreate JNI" "$SYM"
+	need "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceCreate" "Native.conferenceCreate JNI (L1-A1)" "$SYM"
+	need "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceDestroy" "Native.conferenceDestroy JNI (L1-A1)" "$SYM"
+	need "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceAddCall" "Native.conferenceAddCall JNI (L1-A1)" "$SYM"
+	need "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceRemoveCall" "Native.conferenceRemoveCall JNI (L1-A1)" "$SYM"
+	need "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceMemberCount" "Native.conferenceMemberCount JNI (L1-A1)" "$SYM"
 	forbid "${SOFTSTUDIO_CONFERENCE:-on}" "ss_conf_create" "Conference (ss_conf)" "$SYM"
 	forbid "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_SoftStudio_conferenceCreate" "SoftStudio.conferenceCreate JNI" "$SYM"
+	forbid "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceCreate" "Native.conferenceCreate JNI (L1-A1)" "$SYM"
 	# Version / features JNI (always)
 	need on "Java_com_softstudio_sdkone_SoftStudio_version" "SoftStudio.version JNI" "$SYM"
 	need on "Java_com_softstudio_sdkone_SoftStudio_features" "SoftStudio.features JNI" "$SYM"

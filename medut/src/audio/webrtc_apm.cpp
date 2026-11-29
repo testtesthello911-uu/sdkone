@@ -50,7 +50,12 @@ extern "C" void bsdk_apm_configure(struct bsdk_apm *apm, bool aec, bool ns,
 	 * desktop canceller is heavier and more aggressive, and on a
 	 * cheap phone the CPU load makes audio choppy and double-talk
 	 * clips speech (H-AEC-1).  The host/CI build keeps desktop
-	 * mode: it is the same AEC3, just not the phone tuning. */
+	 * mode: it is the same AEC3, just not the phone tuning.
+	 * L2-H3: S5 measured with mobile_mode=false, so S1 (true) and
+	 * S5 (false) disagree — NO code change here; the phone test
+	 * decides (double-talk + choppiness on earpiece/speaker/BT,
+	 * same handset, same peer).  If the phone test finds true
+	 * worse, flip this to false and re-run CI. */
 #ifdef __ANDROID__
 	c.echo_canceller.mobile_mode = true;
 #else

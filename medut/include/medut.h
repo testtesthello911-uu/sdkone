@@ -1092,16 +1092,20 @@ typedef struct {
 	uint32_t  sip_timer_f_ms;
 
 	/* ── Session timers (RFC 4028) ───────────────────────────────── */
-	/* RESERVED — no Session-Expires is ever sent.  v14 audit (SoftDial
-	 * v5.19): neither medut nor the vendored libre sipsess implements
-	 * an RFC 4028 refresher — these fields have no consumer anywhere in
-	 * the tree, so there is no 1800 s refresh, no failed-refresh
+	/* RESERVED as session-timer fields — no Session-Expires is ever
+	 * sent.  v14 audit (SoftDial v5.19): neither medut nor the
+	 * vendored libre sipsess implements an RFC 4028 refresher, so
+	 * session_expires_s / session_min_se_s have no consumer
+	 * anywhere in the tree: no 1800 s refresh, no failed-refresh
 	 * termination, and no 50-hour call risk from them.  Kept for ABI
-	 * compatibility; do not invent a refresher here — it would only add
-	 * a new way for a long call to die. */
-	bool      session_timer_enabled; /* default true (reserved) */
-	uint32_t  session_expires_s;     /* default 1800 (reserved) */
-	uint32_t  session_min_se_s;      /* default 90 (reserved) */
+	 * compatibility; do not invent a refresher here — it would only
+	 * add a new way for a long call to die.
+	 * session_timer_enabled is NOT a session timer either — its one
+	 * consumer is the unanswered-incoming-call timeout
+	 * (media/config.c: local_timeout = enabled ? 120 s : off). */
+	bool      session_timer_enabled; /* default true (see above) */
+	uint32_t  session_expires_s;     /* default 1800 (reserved, no consumer) */
+	uint32_t  session_min_se_s;      /* default 90 (reserved, no consumer) */
 
 	/* ── Quality / observability ─────────────────────────────────── */
 	/**

@@ -8,10 +8,13 @@
  * Implementation: a single mdt_aufilt ("ss_conf") registered in the
  * audio chain (processing.c, guarded SOFTSTUDIO_CONFERENCE).  Its
  * decode handler taps each member's decoded RX frame into the mixer;
- * its encode handler mixes the OTHER members' latest RX frames into
- * the member's TX frame (on top of the mic).  The local playout is
- * untouched — each call's RX still plays on the speaker, and the OS
- * mixer combines the players.
+ * its encode handler mixes the OTHER members' RX audio into the
+ * member's TX frame (on top of the mic).  Samples are consumed from
+ * a per-member FIFO in order, each exactly once (same-rate members
+ * too, since v14 commit 7) — the old "latest RX frame" path
+ * repeated/skipped whole frames on RX/TX clock drift.  The local
+ * playout is untouched — each call's RX still plays on the speaker,
+ * and the OS mixer combines the players.
  *
  * Transcoding (G.711 <-> Opus): a member whose RX rate differs from
  * the TX rate is RESAMPLED to the TX rate (libre auresamp for integer

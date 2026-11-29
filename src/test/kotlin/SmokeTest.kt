@@ -22,6 +22,7 @@
  */
 import com.softstudio.sdkone.Call
 import com.softstudio.sdkone.CallState
+import com.softstudio.sdkone.Conference
 import com.softstudio.sdkone.JitterBufferType
 import com.softstudio.sdkone.SdkOneEvent
 import com.softstudio.sdkone.SdkOneException
@@ -71,6 +72,26 @@ fun main() {
 
     check("smoke.hw_probe_host", SoftStudio.hwVideoProbe() == 0)
     check("smoke.voice_inactive", !SoftStudio.isVoiceActive())
+
+    // Conference (v14, L1-A1): create/destroy/memberCount need no
+    // engine; add/remove with a fake (handle 0) call must throw,
+    // never crash; close() is idempotent.
+    run {
+        val conf = Conference.create()
+        check("conf.create_empty", conf.memberCount() == 0)
+        val fake = Call(0L, 0L, null, CallState.RINGING, false, "sip:fake@invalid", null)
+        check("conf.fake_addCall_throws",
+            runCatching { conf.addCall(fake) }.exceptionOrNull() is SdkOneException)
+        check("conf.fake_removeCall_throws",
+            runCatching { conf.removeCall(fake) }.exceptionOrNull() is SdkOneException)
+        check("conf.still_empty", conf.memberCount() == 0)
+        conf.close()
+        conf.close()
+        check("conf.closed_memberCount_throws",
+            runCatching { conf.memberCount() }.exceptionOrNull() is SdkOneException)
+        check("conf.closed_addCall_throws",
+            runCatching { conf.addCall(fake) }.exceptionOrNull() is SdkOneException)
+    }
 
     // Video API, no engine (a fake Call with handle 0: every read
     // fails closed, never crashes).  Native.videoSetEnabled works

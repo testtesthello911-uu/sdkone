@@ -86,7 +86,12 @@ struct ss_conf_member {
 	 * the mixer re-uses the "latest" RX frame whenever the RX and
 	 * TX clocks drift, repeating/skipping whole 20 ms frames and
 	 * making the resampled tone's phase jump (transcode Opus-leg
-	 * corr 0.69-0.79).  Same-rate members do not use the FIFO. */
+	 * corr 0.69-0.79).  Same-rate members use the FIFO too since
+	 * v14 commit 7: C8 wires both legs at 48 kHz, so the
+	 * same-rate path IS the transcode path now, and CI attempt 6
+	 * OFF failed with two one-frame slips in the verdict window
+	 * on both legs (second-worst bestcorr 0.710 / 0.788 < 0.85)
+	 * from the old latest-frame repeats. */
 	int16_t *fifo;          /* ring buffer, SS_CONF_FIFO_CAP */
 	size_t   fifo_rd;       /* read index */
 	size_t   fifo_wr;       /* write index */
@@ -462,8 +467,10 @@ static size_t ss_conf_resample(struct ss_conf_member *m,
 #endif /* SOFTSTUDIO_TRANSCODE */
 
 
-/* Mix: add the OTHER members' latest RX frames into the TX frame
- * (on top of the mic samples already in it).  Cross-rate members
+/* Mix: add the OTHER members' RX audio into the TX frame
+ * (on top of the mic samples already in it).  Members are consumed
+ * from a per-member FIFO in order, each sample exactly once
+ * (same-rate members too, since v14 commit 7); cross-rate members
  * (G.711 8 kHz vs Opus 48 kHz) are resampled to the TX rate when
  * SOFTSTUDIO_TRANSCODE is on; when it is off they are skipped and
  * counted — that #ifdef IS the transcode OFF-gate (neither this
@@ -597,6 +604,49 @@ static void ss_conf_tx_mix(const struct mdt_audio *au, struct auframe *af)
 #endif
 		}
 		else {
+#ifdef SOFTSTUDIO_TRANSCODE
+			/* Same rate: consume `af->sampc` samples from
+			 * the FIFO (in order, each sample exactly
+			 * once).  The old "latest RX frame" path
+			 * repeated/skipped a whole 20 ms frame
+			 * whenever the RX tap and TX mix clocks
+			 * drifted — in v14 both legs tap at 48 kHz
+			 * (C8 live wiring), so the same-rate path
+			 * IS the transcode path now, and CI attempt
+			 * 6 OFF failed with two one-frame slips in
+			 * the verdict window on both legs
+			 * (second-worst bestcorr 0.710 / 0.788 <
+			 * 0.85).  A FIFO underrun only skips one
+			 * mix tick (a 20 ms silence hole, which
+			 * does not break a segment's bestcorr),
+			 * never a phase jump. */
+			if (now - m->rx_jiffies > SS_CONF_FRESH_MS) {
+				m->fifo_rd = m->fifo_wr = m->fifo_len = 0;
+				ss_conf_note_drop("stale frame");
+				continue;
+			}
+			if (m->fifo_in_sampc < af->sampc) {
+				m->fifo_in = mem_deref(m->fifo_in);
+				m->fifo_in = mem_alloc(
+					af->sampc * sizeof(int16_t), NULL);
+				if (!m->fifo_in) {
+					m->fifo_in_sampc = 0;
+					ss_conf_note_drop(
+						"fifo_in alloc failed");
+					continue;
+				}
+				m->fifo_in_sampc = af->sampc;
+			}
+			if (ss_conf_fifo_get(m, m->fifo_in,
+					     af->sampc) != af->sampc) {
+				/* Not enough buffered yet (call start,
+				 * or RX slower than TX): wait for more
+				 * RX frames. */
+				continue;
+			}
+			src = m->fifo_in;
+			src_n = af->sampc;
+#else
 			/* Same rate: the latest RX frame. */
 			if (!m->rx_buf)
 				continue;   /* no frame tapped yet */
@@ -606,6 +656,7 @@ static void ss_conf_tx_mix(const struct mdt_audio *au, struct auframe *af)
 			}
 			src = m->rx_buf;
 			src_n = m->rx_sampc;
+#endif
 		}
 
 		/* Same rate (or resampled above): mix the overlap.

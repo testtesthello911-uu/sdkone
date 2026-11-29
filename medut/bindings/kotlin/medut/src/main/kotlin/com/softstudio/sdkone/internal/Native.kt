@@ -152,6 +152,13 @@ internal object Native {
     @JvmStatic external fun transcodeDestroy(handle: Long)
     @JvmStatic external fun transcodeG711ToPcm48(handle: Long, g711: ByteArray, alaw: Boolean): ShortArray?
     @JvmStatic external fun transcodePcm48ToG711(handle: Long, pcm48: ShortArray, alaw: Boolean): ByteArray?
+    /** v14 (L1-A1): app-usable conference (merge calls).  Create fills
+     *  out[0] with the native handle; add/remove take a call handle. */
+    @JvmStatic external fun conferenceCreate(out: LongArray): Int
+    @JvmStatic external fun conferenceDestroy(conference: Long)
+    @JvmStatic external fun conferenceAddCall(conference: Long, call: Long): Int
+    @JvmStatic external fun conferenceRemoveCall(conference: Long, call: Long): Int
+    @JvmStatic external fun conferenceMemberCount(conference: Long): Int
     @JvmStatic external fun networkLocalAddr(): String?
     @JvmStatic external fun networkIsUp(): Boolean
     @JvmStatic external fun pcapStart(path: String): Int
