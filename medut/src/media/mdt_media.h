@@ -84,6 +84,10 @@ struct mdt_config_audio {
 	int      dec_fmt;
 	struct mdt_range buffer; /* playout buffer [ms]                   */
 	uint32_t telev_pt;        /* payload type of telephone-event       */
+	bool     transcode;      /* v14 (C8): G.711 legs run the DSP chain
+				 * at 48 kHz (ss_auresamp converts at the
+				 * codec edges); default true, see
+				 * medut_config_t.transcode               */
 };
 
 struct mdt_config_avt {
@@ -160,6 +164,17 @@ struct mdt_aucodec {
 
 void mdt_aucodec_register(struct list *aucodecl, struct mdt_aucodec *ac);
 void mdt_aucodec_unregister(struct mdt_aucodec *ac);
+
+/* v14 (C8): a G.711 leg is a narrowband codec the transcode path lifts
+ * to the 48 kHz DSP chain — PCMA/PCMU at 8 kHz.  Name-checked, not
+ * srate-only: an 8 kHz Opus (or any future 8 kHz wideband codec) must
+ * not be mistaken for G.711. */
+static inline bool mdt_aucodec_is_g711(const struct mdt_aucodec *ac)
+{
+	return ac && ac->srate == 8000 &&
+	       (0 == str_casecmp(ac->name, "PCMA") ||
+		0 == str_casecmp(ac->name, "PCMU"));
+}
 const struct mdt_aucodec *mdt_aucodec_find(const struct list *aucodecl,
 					     const char *name, uint32_t srate,
 					     uint8_t ch);
