@@ -213,6 +213,12 @@ bool mdt_call_is_muted(const struct mdt_call *ec);
 int  mdt_call_mute_rx(struct mdt_call *ec, bool mute);
 int  mdt_call_set_dscp_rtp(struct mdt_call *ec, uint8_t dscp);
 int  mdt_call_set_rtp_timeout(struct mdt_call *ec, uint32_t ms);
+/* v14 (C9): per-call codec list (stored on the call, consulted at the
+ * next media build) and the global codec lock (every call whose own
+ * list is empty offers only these codecs).  NULL/"" clears. */
+int  mdt_call_set_codec_list(struct mdt_call *ec, const char *codecs);
+int  mdt_codec_lock_set(const char *codecs);
+const char *mdt_codec_lock_get(void);
 /* True while a stream's media encryption has not come up (DTLS-SRTP). */
 bool mdt_call_menc_pending(const struct mdt_call *ec);
 uint32_t mdt_call_rx_packets(const struct mdt_call *ec);
@@ -281,6 +287,8 @@ bool mdt_audio_is_external(void);
 /* Select a registered audio driver (mdt_ausrc + mdt_auplay of that name) for every
  * stream and future ones.  ENOENT when no such driver is registered. */
 int  mdt_audio_use_driver(const char *name);
+/* The driver in use now ("aaudio", "sles_vc", "external" or "null"). */
+const char *mdt_audio_driver(void);
 /* v14: the platform driver device.c picked at init ("aaudio", "sles_vc"
  * or "null") — the target of medut_audio_set_driver("auto"). */
 const char *mdt_audio_platform(void);

@@ -9,11 +9,11 @@
  * Also proves the v14 initial-depth API: with init 100 ms the first
  * played frame's delay is 100 ms, not the 40 ms minimum.
  * Exit 0 = ALL PASSED. No network, no Android. */
-#define _POSIX_C_SOURCE 200809L   /* usleep() with -std=c11 */
+#define _POSIX_C_SOURCE 200809L   /* nanosleep() with -std=c11 */
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include <unistd.h>
+#include <time.h>
 
 #include <re.h>
 #include "media/mdt_media.h"
@@ -25,6 +25,16 @@
 #define TS0     0xFFFFF000u
 
 static int fails = 0;
+
+/* usleep() is gone from POSIX.1-2008 (and hidden with -std=c11);
+ * nanosleep() is the replacement. */
+static void sleep_ms(unsigned ms)
+{
+	struct timespec ts;
+	ts.tv_sec = ms / 1000;
+	ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+	(void)nanosleep(&ts, NULL);
+}
 
 #define CHECK(cond, ...) do { \
 	if (!(cond)) { \
@@ -103,13 +113,13 @@ static int run_wrap(void)
 		}
 
 		/* 20 ms between arrivals, draining what is due. */
-		usleep(20 * 1000);
+		sleep_ms(20);
 		(void)drain(jb, played, &nplayed, played_ts, NPKT + 8);
 	}
 
 	/* Drain the tail (up to 5 s). */
 	for (i = 0; i < 500 && nplayed < NPKT; i++) {
-		usleep(10 * 1000);
+		sleep_ms(10);
 		(void)drain(jb, played, &nplayed, played_ts, NPKT + 8);
 	}
 

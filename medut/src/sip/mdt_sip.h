@@ -89,13 +89,6 @@ struct list *mdt_ua_aucodecl(const struct mdt_ua *ua);
  * caller's le storage.  Returns the number appended (ua.c). */
 size_t mdt_codecs_build(struct list *out, struct le *lev, size_t max,
 			const char *codecs);
-/* Global codec lock (call.c): when set, every call whose own list is
- * empty offers only these codecs.  NULL clears it. */
-int mdt_codec_lock_set(const char *codecs);
-const char *mdt_codec_lock_get(void);
-/* Per-call codec list (call.c): stored on the call, consulted at the
- * next media build. */
-int mdt_call_set_codec_list(struct mdt_call *call, const char *codecs);
 
 /* Complete "600", "bob@host" or a URI into a URI ("sip:", and the account's
  * domain when there is no host).  *strp is allocated. */
