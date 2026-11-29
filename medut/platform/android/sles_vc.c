@@ -31,32 +31,41 @@
 #include <re.h>
 #include <rem.h>
 #include "../../src/core/medut_internal.h"
+#include "../../src/core/mdt.h"
 
-/* Queue depth per direction, in PTIME slices.
+/* Queue depth per direction, in PTIME slices — runtime since v14 (G5),
+ * from audio_play/rec_latency_ms (defaults 160/100 ms, the refzip
+ * Pz3k sndPlayLatency/sndRecLatency).  The arrays are sized to the
+ * 300 ms maximum (30 slices); each stream uses only the first
+ * n_rec/n_play of them, set at alloc from the configured latency.
  *
- * Capture gets four.  Two is the minimum that works at all — one buffer in
- * flight, one for AudioFlinger to write into — which leaves no headroom for a
- * scheduling hiccup longer than one PTIME, and at PTIME=10 with an 8 kHz
- * capture that is a 160-byte slice against a HAL that would rather work in
- * 20 ms at 48 kHz.  Four keeps three free at all times, and costs only queue
- * the recorder draws on when it is behind: OpenSL completes a buffer when it
- * is full either way, so depth here is not added latency.
+ * Capture depth is headroom, not added latency: OpenSL completes a
+ * buffer when it is full either way, so depth here costs only queue
+ * the recorder draws on when it is behind.  Two is the minimum that
+ * works at all — one buffer in flight, one for AudioFlinger to write
+ * into — which leaves no headroom for a scheduling hiccup longer than
+ * one PTIME, and at PTIME=10 with an 8 kHz capture that is a 160-byte
+ * slice against a HAL that would rather work in 20 ms at 48 kHz.
  *
- * What prompted it, from the device on 2026-08-31: recurring "tx aubuf
- * underrun" from the stack plus a TX level reading exactly -127 dBov — all-zero
- * PCM — through most ticks of a call whose RX level moved normally.  Capture
- * was running and delivering frames, and a fraction of those frames were
- * digital silence.  Starvation is the likeliest reading of that and this is
- * the cheap, safe response to it, but it is not proof: TX mute produces the
- * identical -127 (the stack mutes in its source read handler, upstream of
- * where the level is measured), so validate against a call whose mute state is known —
- * the example app now prints it next to the level for exactly this reason.
+ * What prompted the old fixed depth of four, from the device on
+ * 2026-08-31: recurring "tx aubuf underrun" from the stack plus a TX
+ * level reading exactly -127 dBov — all-zero PCM — through most ticks
+ * of a call whose RX level moved normally.  Capture was running and
+ * delivering frames, and a fraction of those frames were digital
+ * silence.  Starvation is the likeliest reading of that and this is
+ * the cheap, safe response to it, but it is not proof: TX mute
+ * produces the identical -127 (the stack mutes in its source read
+ * handler, upstream of where the level is measured), so validate
+ * against a call whose mute state is known — the example app now
+ * prints it next to the level for exactly this reason.
  *
- * Playback stays at two.  Its queue is primed full before the player starts,
- * so every extra buffer there IS 10 ms of mouth-to-ear latency, and nothing in
- * the evidence points at the playback side. */
-#define N_REC_BUFFERS  4
-#define N_PLAY_BUFFERS 2
+ * Playback depth IS mouth-to-ear latency: its queue is primed full
+ * before the player starts, so every extra buffer there IS 10 ms of
+ * delay.  The 160 ms default (16 buffers) buys underrun robustness
+ * at that cost; an app that wants a live feel lowers it with
+ * medut_set_audio_latency_ms(). */
+#define N_REC_BUFFERS_MAX  30
+#define N_PLAY_BUFFERS_MAX 30
 #define PTIME 10
 
 static SLObjectItf s_engine_obj = NULL;
@@ -68,9 +77,10 @@ static struct mdt_auplay *s_auplay = NULL;
 /* ── Recorder ────────────────────────────────────────────────────────────── */
 
 struct mdt_ausrc_st {
-	int16_t      *sampv[N_REC_BUFFERS];
+	int16_t      *sampv[N_REC_BUFFERS_MAX];
 	size_t        sampc;
 	uint8_t       buffer_id;
+	uint8_t       n_rec_buffers; /* queue depth in use, from rec latency */
 	mdt_ausrc_read_h *rh;
 	void         *arg;
 	struct mdt_ausrc_prm prm;
@@ -93,7 +103,7 @@ static void mdt_ausrc_destructor(void *arg)
 			(*st->rec_obj)->Destroy(st->rec_obj);
 	}
 
-	for (int i = 0; i < N_REC_BUFFERS; i++)
+	for (int i = 0; i < st->n_rec_buffers; i++)
 		mem_deref(st->sampv[i]);
 }
 
@@ -145,7 +155,7 @@ static void rec_bq_callback(SLAndroidSimpleBufferQueueItf bq, void *context)
 	r = (*st->rec_bq)->Enqueue(st->rec_bq, st->sampv[st->buffer_id],
 	                           (unsigned int)(st->sampc * 2));
 	if (SL_RESULT_SUCCESS == r) {
-		st->buffer_id = (st->buffer_id + 1) % N_REC_BUFFERS;
+		st->buffer_id = (st->buffer_id + 1) % st->n_rec_buffers;
 		return;
 	}
 
@@ -165,7 +175,7 @@ static int create_recorder(struct mdt_ausrc_st *st, struct mdt_ausrc_prm *prm)
 	SLDataSource audio_src = {&loc_dev, NULL};
 
 	SLDataLocator_AndroidSimpleBufferQueue loc_bq = {
-		SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, N_REC_BUFFERS
+		SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, st->n_rec_buffers
 	};
 	/* Capture masks are NOT the playback masks.  Mono capture must be
 	 * SL_SPEAKER_FRONT_LEFT: Android maps the OpenSL positional mask onto an
@@ -279,7 +289,7 @@ static int start_recording(struct mdt_ausrc_st *st)
 	/* Prime every buffer, not just the first: the recorder must always have
 	 * a free buffer to write into while the callback is draining another. */
 	st->buffer_id = 0;
-	for (int i = 0; i < N_REC_BUFFERS; i++) {
+	for (int i = 0; i < st->n_rec_buffers; i++) {
 		r = (*st->rec_bq)->Enqueue(st->rec_bq, st->sampv[i],
 		                           (unsigned int)(st->sampc * 2));
 		if (SL_RESULT_SUCCESS != r)
@@ -320,7 +330,20 @@ static int recorder_alloc(struct mdt_ausrc_st **stp, const struct mdt_ausrc *as,
 	st->prm = *prm;
 
 	st->sampc = prm->srate * prm->ch * PTIME / 1000;
-	for (int i = 0; i < N_REC_BUFFERS; i++) {
+	/* v14 (G5): queue depth from the configured capture latency
+	 * (default 100 ms -> 10 buffers).  Set before create_recorder:
+	 * the queue size is fixed when the recorder is created. */
+	{
+		uint32_t play_ms = 0, rec_ms = 0;
+
+		mdt_audio_latency_ms(&play_ms, &rec_ms);
+		(void)play_ms;
+		st->n_rec_buffers =
+			(uint8_t)mdt_audio_latency_buffers(rec_ms, PTIME);
+		MDT_INFO("sles_vc: capture queue %u x %u ms (%u ms)\n",
+		         (unsigned)st->n_rec_buffers, PTIME, rec_ms);
+	}
+	for (int i = 0; i < st->n_rec_buffers; i++) {
 		st->sampv[i] = mem_zalloc(2 * st->sampc, NULL);
 		if (!st->sampv[i]) {
 			err = ENOMEM;
@@ -350,9 +373,10 @@ static int recorder_alloc(struct mdt_ausrc_st **stp, const struct mdt_ausrc *as,
 struct mdt_auplay_st {
 	mdt_auplay_write_h *wh;
 	void           *arg;
-	int16_t        *sampv[N_PLAY_BUFFERS];
+	int16_t        *sampv[N_PLAY_BUFFERS_MAX];
 	size_t          sampc;
 	uint8_t         buffer_id;
+	uint8_t         n_play_buffers; /* queue depth in use, from play latency */
 	struct mdt_auplay_prm prm;
 
 	SLObjectItf                   mix_obj;
@@ -370,7 +394,7 @@ static void mdt_auplay_destructor(void *arg)
 	if (st->mix_obj)
 		(*st->mix_obj)->Destroy(st->mix_obj);
 
-	for (int i = 0; i < N_PLAY_BUFFERS; i++)
+	for (int i = 0; i < st->n_play_buffers; i++)
 		mem_deref(st->sampv[i]);
 }
 
@@ -400,7 +424,7 @@ static void play_bq_callback(SLAndroidSimpleBufferQueueItf bq, void *context)
 		return;
 	}
 
-	st->buffer_id = (st->buffer_id + 1) % N_PLAY_BUFFERS;
+	st->buffer_id = (st->buffer_id + 1) % st->n_play_buffers;
 }
 
 static int create_player(struct mdt_auplay_st *st, struct mdt_auplay_prm *prm)
@@ -417,7 +441,7 @@ static int create_player(struct mdt_auplay_st *st, struct mdt_auplay_prm *prm)
 		return ENODEV;
 
 	SLDataLocator_AndroidSimpleBufferQueue loc_bufq = {
-		SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, N_PLAY_BUFFERS
+		SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, st->n_play_buffers
 	};
 	uint32_t ch_mask = prm->ch == 2
 		? SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT
@@ -487,13 +511,13 @@ static int start_player(struct mdt_auplay_st *st)
 	SLresult r;
 
 	st->buffer_id = 0;
-	for (int i = 0; i < N_PLAY_BUFFERS; i++) {
+	for (int i = 0; i < st->n_play_buffers; i++) {
 		r = (*st->play_bq)->Enqueue(st->play_bq, st->sampv[i],
 		                            (unsigned int)(st->sampc * 2));
 		if (SL_RESULT_SUCCESS != r)
 			return ENODEV;
 	}
-	/* Both buffers are queued as silence; the callback fires as the
+	/* All n_play buffers are queued as silence; the callback fires as the
 	 * first drains and starts pulling real audio. Keep buffer_id at 0
 	 * so the callback writes into the buffer that drains next. */
 
@@ -530,7 +554,22 @@ static int player_alloc(struct mdt_auplay_st **stp, const struct mdt_auplay *ap,
 	st->prm = *prm;
 
 	st->sampc = prm->srate * prm->ch * PTIME / 1000;
-	for (int i = 0; i < N_PLAY_BUFFERS; i++) {
+	/* v14 (G5): queue depth from the configured play latency
+	 * (default 160 ms -> 16 buffers).  Set before create_player:
+	 * the queue size is fixed when the player is created.  Every
+	 * buffer here is 10 ms of mouth-to-ear delay — see the header
+	 * comment. */
+	{
+		uint32_t play_ms = 0, rec_ms = 0;
+
+		mdt_audio_latency_ms(&play_ms, &rec_ms);
+		(void)rec_ms;
+		st->n_play_buffers =
+			(uint8_t)mdt_audio_latency_buffers(play_ms, PTIME);
+		MDT_INFO("sles_vc: playback queue %u x %u ms (%u ms)\n",
+		         (unsigned)st->n_play_buffers, PTIME, play_ms);
+	}
+	for (int i = 0; i < st->n_play_buffers; i++) {
 		st->sampv[i] = mem_zalloc(2 * st->sampc, NULL);
 		if (!st->sampv[i]) {
 			err = ENOMEM;

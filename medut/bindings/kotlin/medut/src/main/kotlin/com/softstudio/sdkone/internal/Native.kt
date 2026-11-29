@@ -104,6 +104,9 @@ internal object Native {
     /** v14 (C2): audio driver — "auto", "aaudio" or "opensles".  Returns 0, or ENOENT when the driver is not registered. */
     @JvmStatic external fun setAudioDriver(name: String): Int
     @JvmStatic external fun getAudioDriver(): String?
+    /** v14 (G5): driver buffer latency in ms — play, rec.  0 restores defaults (160/100). */
+    @JvmStatic external fun setAudioLatencyMs(playMs: Int, recMs: Int)
+    @JvmStatic external fun getAudioLatencyMs(out: IntArray): Int
     @JvmStatic external fun setAdaptiveBitrate(on: Boolean, minBps: Int, maxBps: Int)
     @JvmStatic external fun setOpusFecMinPct(pct: Int)
     @JvmStatic external fun audioListInputDevices(): Array<String?>

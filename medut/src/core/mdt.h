@@ -292,6 +292,16 @@ const char *mdt_audio_driver(void);
 /* v14: the platform driver device.c picked at init ("aaudio", "sles_vc"
  * or "null") — the target of medut_audio_set_driver("auto"). */
 const char *mdt_audio_platform(void);
+/* v14 (G5): driver buffer latency in ms, play first, rec second —
+ * the values medut_set_audio_latency_ms() stored (defaults 160/100
+ * from medut_config_init).  The drivers read these at stream open. */
+void mdt_audio_latency_ms(uint32_t *play_ms, uint32_t *rec_ms);
+/* v14 (G5): pure helpers for the drivers — AAudio buffer size in
+ * frames for a latency (burst-rounded, floor two bursts), and the
+ * OpenSL ES queue depth in PTIME slices for a latency. */
+int32_t mdt_audio_latency_frames(int32_t burst, uint32_t srate,
+                                 uint32_t latency_ms);
+uint32_t mdt_audio_latency_buffers(uint32_t latency_ms, uint32_t ptime_ms);
 int  mdt_audio_list_devices(bool input, medut_audio_device_t *devices,
                             int max_count);
 

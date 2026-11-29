@@ -41,7 +41,10 @@
  * 96-192 frames at 48 kHz, 2-4 ms), not the 10 ms slices OpenSL
  * queues.  The stack's aubuf accepts any sampc, so bursts are handed
  * straight through; accumulating them to 10 ms would throw away the
- * latency this driver exists for.
+ * latency this driver exists for.  Buffer depth is the configured
+ * audio latency (v14 G5, defaults 160 ms play / 100 ms rec):
+ * setBufferSizeInFrames sizes the stream to it, burst-rounded,
+ * never below two bursts.
  *
  * Disconnects: an AAudio stream dies on route change (headset plug,
  * Bluetooth, focus loss) and reports it on the error callback.  The
@@ -60,8 +63,16 @@
 #include <re.h>
 #include <rem.h>
 #include "../../src/core/medut_internal.h"
+#include "../../src/core/mdt.h"
 
 /* ── AAudio ABI (API 26, stable; declared locally — no NDK header) ─────── */
+
+/* Forward declaration: bsdk_aaudio_init() calls this on dlopen failure
+ * before its definition below.  Without it the call is an implicit
+ * declaration — a warning on the NDK clang build, an error under
+ * -Werror=implicit-function-declaration (the class of bug that
+ * killed CI attempt 1). */
+void bsdk_aaudio_close(void);
 
 typedef int32_t aaudio_result_t;
 typedef int32_t aaudio_direction_t;
@@ -330,13 +341,26 @@ static int open_recorder(struct mdt_ausrc_st *st)
 		return ENODEV;
 	}
 
-	/* Two bursts of buffer: enough for a scheduling hiccup, small
-	 * enough to keep the low-latency path. */
+	/* v14 (G5): size the stream buffer to the configured capture
+	 * latency (default 100 ms), rounded up to whole bursts, never
+	 * below two bursts.  AAudio clamps to what the HAL allows; log
+	 * what it actually gave us — a clamped buffer shows up on the
+	 * phone log as underruns, not as an error here. */
 	{
-		int32_t burst = p_AAudioStream_getFramesPerBurst(stream);
-		if (burst > 0)
-			(void)p_AAudioStream_setBufferSizeInFrames(stream,
-				burst * 2);
+		uint32_t play_ms = 0, rec_ms = 0;
+		int32_t burst, want, got;
+
+		mdt_audio_latency_ms(&play_ms, &rec_ms);
+		(void)play_ms;
+		burst = p_AAudioStream_getFramesPerBurst(stream);
+		want = mdt_audio_latency_frames(burst, st->prm.srate,
+		                                rec_ms);
+		got = want > 0
+			? p_AAudioStream_setBufferSizeInFrames(stream, want)
+			: 0;
+		MDT_INFO("aaudio: input buffer %d frames (%u ms at %u Hz, "
+		         "burst %d)\n", (int)got, rec_ms, st->prm.srate,
+		         (int)burst);
 	}
 
 	r = p_AAudioStream_requestStart(stream);
@@ -532,11 +556,25 @@ static int open_player(struct mdt_auplay_st *st)
 		return ENODEV;
 	}
 
+	/* v14 (G5): same sizing on the play side, from the configured
+	 * play latency (default 160 ms).  Every millisecond here IS
+	 * mouth-to-ear delay — the app lowers it (e.g. 40 ms) when it
+	 * wants this driver's low-latency path. */
 	{
-		int32_t burst = p_AAudioStream_getFramesPerBurst(stream);
-		if (burst > 0)
-			(void)p_AAudioStream_setBufferSizeInFrames(stream,
-				burst * 2);
+		uint32_t play_ms = 0, rec_ms = 0;
+		int32_t burst, want, got;
+
+		mdt_audio_latency_ms(&play_ms, &rec_ms);
+		(void)rec_ms;
+		burst = p_AAudioStream_getFramesPerBurst(stream);
+		want = mdt_audio_latency_frames(burst, st->prm.srate,
+		                                play_ms);
+		got = want > 0
+			? p_AAudioStream_setBufferSizeInFrames(stream, want)
+			: 0;
+		MDT_INFO("aaudio: output buffer %d frames (%u ms at %u Hz, "
+		         "burst %d)\n", (int)got, play_ms, st->prm.srate,
+		         (int)burst);
 	}
 
 	r = p_AAudioStream_requestStart(stream);

@@ -70,6 +70,24 @@ class SdkOneAudio internal constructor() {
     /** The audio driver in use now ("aaudio", "sles_vc", "external" or "null"). */
     fun getAudioDriver(): String? = gate.read(null, "medut_audio_get_driver") { Native.getAudioDriver() }
 
+    /** Driver buffer latency in ms (v14, G5): the refzip
+     *  sndPlayLatency/sndRecLatency equivalent (defaults 160 play /
+     *  100 rec).  Play depth IS mouth-to-ear delay (10 ms per OpenSL
+     *  buffer); capture depth is headroom.  Applies to streams
+     *  opened after the call; 0 for either restores its default.
+     *  Lower the play value (e.g. 40) to keep AAudio's low-latency
+     *  path — the 160 ms default trades delay for underrun
+     *  robustness. */
+    fun setAudioLatencyMs(playMs: Int, recMs: Int) =
+        gate.read(null, "medut_set_audio_latency_ms") { Native.setAudioLatencyMs(playMs, recMs) }
+
+    /** Current driver buffer latency as (playMs, recMs). */
+    fun getAudioLatencyMs(): Pair<Int, Int> {
+        val out = IntArray(2)
+        gate.read(null, "medut_get_audio_latency_ms") { Native.getAudioLatencyMs(out) }
+        return out[0] to out[1]
+    }
+
     /** Link-adaptive bit rate.  0 for a bound keeps the configured value. */
     @JvmOverloads
     fun setAdaptiveBitrate(enabled: Boolean, minBps: Int = 0, maxBps: Int = 0) =

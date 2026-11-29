@@ -1013,6 +1013,21 @@ typedef struct {
 	 * [min_ms, max_ms] at allocation. */
 	uint32_t jitter_buffer_init_ms;
 
+	/* v14 (G5, S1-A4): driver buffer latency, the refzip Pz3k
+	 * sndPlayLatency/sndRecLatency equivalent (160/100 ms).  How much
+	 * audio the platform driver buffers per direction: AAudio sizes
+	 * its stream buffer to this (rounded up to whole bursts, never
+	 * below two bursts); OpenSL ES queues this many 10 ms slices.
+	 * Capture depth is headroom, not added latency — the recorder
+	 * completes a buffer when it is full either way.  Every extra
+	 * play buffer IS 10 ms of mouth-to-ear delay, so 160 ms buys
+	 * underrun robustness at the cost of delay; an app that wants
+	 * AAudio's low-latency path should lower the play value (e.g.
+	 * 40 ms) with medut_set_audio_latency_ms().  Clamped to
+	 * 20..500 ms at init and in the runtime setter. */
+	uint32_t audio_play_latency_ms;
+	uint32_t audio_rec_latency_ms;
+
 	/* ── Registration ─────────────────────────────────────────────── */
 	uint32_t  reg_expires;           /* seconds; default 3600 */
 	uint32_t  reg_refresh_pct;       /* refresh at N% of expires; default 75 */
@@ -2406,6 +2421,19 @@ MEDUT_EXPORT void medut_set_jitter_buffer(uint32_t min_ms, uint32_t max_ms);
  * has learned the link.
  */
 MEDUT_EXPORT void medut_set_jitter_buffer_init_ms(uint32_t init_ms);
+
+/**
+ * Driver buffer latency in ms (v14, G5, S1-A4): play first, rec second.
+ * 0 for either restores its default (play 160, rec 100); values are
+ * clamped to 20..500.  Applies to streams opened after the call; the
+ * AAudio driver re-reads it on every (re)open, OpenSL ES on every
+ * alloc.  See the audio_play_latency_ms field docs — play depth IS
+ * mouth-to-ear delay, capture depth is headroom.
+ */
+MEDUT_EXPORT void medut_set_audio_latency_ms(uint32_t play_ms,
+                                             uint32_t rec_ms);
+MEDUT_EXPORT void medut_get_audio_latency_ms(uint32_t *play_ms,
+                                             uint32_t *rec_ms);
 
 /** Set jitter buffer type (adaptive or fixed). Takes effect on new calls. */
 MEDUT_EXPORT void medut_set_jitter_buffer_type(medut_jbuf_type_t type);

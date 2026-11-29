@@ -452,6 +452,87 @@ void medut_set_jitter_buffer_init_ms(uint32_t init_ms)
 	g_bsdk.cfg.jitter_buffer_init_ms = init_ms;
 }
 
+/* ── medut_set/get_audio_latency_ms (v14, G5, S1-A4) ──────────────────── */
+/* Driver buffer latency: the refzip Pz3k sndPlayLatency 160 /
+ * sndRecLatency 100 ms.  The drivers read these at stream open, so
+ * the setters are plain stores — no dispatch, no per-call state.
+ * 0 restores the default; anything else clamps to 20..500 ms. */
+
+#define AUDIO_LATENCY_PLAY_DEFAULT_MS 160
+#define AUDIO_LATENCY_REC_DEFAULT_MS  100
+#define AUDIO_LATENCY_MIN_MS          20
+#define AUDIO_LATENCY_MAX_MS          500
+
+static uint32_t clamp_latency_ms(uint32_t ms, uint32_t dflt)
+{
+	if (ms == 0)
+		return dflt;
+	if (ms < AUDIO_LATENCY_MIN_MS)
+		return AUDIO_LATENCY_MIN_MS;
+	if (ms > AUDIO_LATENCY_MAX_MS)
+		return AUDIO_LATENCY_MAX_MS;
+	return ms;
+}
+
+void medut_set_audio_latency_ms(uint32_t play_ms, uint32_t rec_ms)
+{
+	g_bsdk.cfg.audio_play_latency_ms =
+		clamp_latency_ms(play_ms, AUDIO_LATENCY_PLAY_DEFAULT_MS);
+	g_bsdk.cfg.audio_rec_latency_ms =
+		clamp_latency_ms(rec_ms, AUDIO_LATENCY_REC_DEFAULT_MS);
+}
+
+void medut_get_audio_latency_ms(uint32_t *play_ms, uint32_t *rec_ms)
+{
+	if (play_ms)
+		*play_ms = g_bsdk.cfg.audio_play_latency_ms;
+	if (rec_ms)
+		*rec_ms = g_bsdk.cfg.audio_rec_latency_ms;
+}
+
+void mdt_audio_latency_ms(uint32_t *play_ms, uint32_t *rec_ms)
+{
+	medut_get_audio_latency_ms(play_ms, rec_ms);
+}
+
+/* AAudio buffer size in frames for a requested latency: the frames
+ * that latency holds at this rate, rounded up to whole bursts, never
+ * below two bursts (the low-latency floor).  burst <= 0 (unknown)
+ * returns the unrounded frame count.  Pure arithmetic — host-tested
+ * in latency_test.c. */
+int32_t mdt_audio_latency_frames(int32_t burst, uint32_t srate,
+                                 uint32_t latency_ms)
+{
+	uint32_t want = (latency_ms * srate + 999u) / 1000u;
+	int32_t frames;
+
+	if (burst <= 0)
+		return (int32_t)want;
+
+	frames = (int32_t)(((want + (uint32_t)burst - 1u) /
+	                    (uint32_t)burst) * (uint32_t)burst);
+	if (frames < burst * 2)
+		frames = burst * 2;
+	return frames;
+}
+
+/* OpenSL ES queue depth for a latency in PTIME slices: ceil(ms/ptime),
+ * at least 2 (one in flight, one to write into), at most 30 (300 ms).
+ * Pure arithmetic — host-tested in latency_test.c. */
+uint32_t mdt_audio_latency_buffers(uint32_t latency_ms, uint32_t ptime_ms)
+{
+	uint32_t n;
+
+	if (ptime_ms == 0)
+		return 2;
+	n = (latency_ms + ptime_ms - 1u) / ptime_ms;
+	if (n < 2)
+		n = 2;
+	if (n > 30)
+		n = 30;
+	return n;
+}
+
 /* ── medut_set_jitter_buffer_type ──────────────────────────────────────── */
 
 void medut_set_jitter_buffer_type(medut_jbuf_type_t type)

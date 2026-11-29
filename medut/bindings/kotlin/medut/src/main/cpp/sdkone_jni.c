@@ -1562,6 +1562,28 @@ JNIEXPORT jstring FN(getAudioDriver)(JNIEnv *env, jclass cls)
 	return new_jstr(env, medut_audio_get_driver());
 }
 
+/* v14 (G5): driver buffer latency in ms — play, rec.  0 for either
+ * restores its default (160/100); values clamp to 20..500. */
+JNIEXPORT void FN(setAudioLatencyMs)(JNIEnv *env, jclass cls,
+                                     jint play_ms, jint rec_ms)
+{
+	(void)env; (void)cls;
+	medut_set_audio_latency_ms((uint32_t)play_ms, (uint32_t)rec_ms);
+}
+
+JNIEXPORT jint FN(getAudioLatencyMs)(JNIEnv *env, jclass cls, jintArray out)
+{
+	(void)cls;
+	uint32_t play_ms = 0, rec_ms = 0;
+	jint v[2];
+
+	medut_get_audio_latency_ms(&play_ms, &rec_ms);
+	v[0] = (jint)play_ms;
+	v[1] = (jint)rec_ms;
+	(*env)->SetIntArrayRegion(env, out, 0, 2, v);
+	return 0;
+}
+
 /* ── v14 (C8) in-engine transcode ────────────────────────────────────────── */
 
 /* One transcode object per call direction-pair; the handle is the native

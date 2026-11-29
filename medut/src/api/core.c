@@ -241,6 +241,12 @@ void medut_config_init(medut_config_t *cfg)
 	cfg->adapt_loss_down_pct   = 5.0f;
 	cfg->adapt_loss_up_pct     = 1.0f;
 	cfg->adapt_recover_ticks   = 5;
+	/* v14 (G5, S1-A4): driver buffer latency, the refzip Pz3k
+	 * sndPlayLatency 160 / sndRecLatency 100 ms.  See the field docs
+	 * in medut.h — play depth is mouth-to-ear delay, capture depth
+	 * is headroom. */
+	cfg->audio_play_latency_ms = 160;
+	cfg->audio_rec_latency_ms  = 100;
 	/* rtp_timeout_s, opus_expected_loss_pct (= switched with the link) and
 	 * net_ice_handover (= BEST_EFFORT) all default to 0/false from memset */
 
