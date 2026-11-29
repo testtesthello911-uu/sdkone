@@ -759,6 +759,10 @@ struct bsdk_ap_effective {
 };
 void bsdk_ap_effective(struct bsdk_ap_effective *e);
 
+/* Live AEC backend (v5.18): 0 off, 1 suppressor, 2 WebRTC, 3 WebRTC
+ * requested but fell back to the suppressor.  Safe from any thread. */
+int bsdk_ap_get_backend(void);
+
 /* Atomic gain accessors used by the setters in audio.c. */
 void bsdk_mic_gain_store(float linear);
 void bsdk_spk_gain_store(float linear);

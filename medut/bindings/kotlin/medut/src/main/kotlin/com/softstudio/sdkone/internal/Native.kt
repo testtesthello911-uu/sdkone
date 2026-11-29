@@ -90,6 +90,8 @@ internal object Native {
     @JvmStatic external fun setAec(on: Boolean)
     @JvmStatic external fun setAecMode(mode: Int): Int
     @JvmStatic external fun setAecSuppressionLevel(level: Float)
+    /** Live AEC backend (v5.18): 0 off, 1 suppressor, 2 WebRTC, 3 WebRTC requested but fell back to suppressor. */
+    @JvmStatic external fun getAecBackend(): Int
     @JvmStatic external fun setNs(on: Boolean)
     @JvmStatic external fun setRnnoise(on: Boolean)
     @JvmStatic external fun setAgc(on: Boolean)

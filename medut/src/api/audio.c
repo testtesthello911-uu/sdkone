@@ -283,6 +283,15 @@ void medut_set_aec_suppression_level(float level)
 	g_bsdk.cfg.aec_suppression_level = level;
 }
 
+/* v5.18: which AEC backend actually runs — 0 off, 1 suppressor,
+ * 2 WebRTC AEC3, 3 WebRTC requested but fell back to the suppressor.
+ * The Report reads this instead of the requested mode, so it can
+ * never claim WebRTC while the phone runs the suppressor. */
+int medut_audio_get_aec_backend(void)
+{
+	return bsdk_ap_get_backend();
+}
+
 void medut_set_ns(bool enable)
 {
 	bsdk_dispatch_sync(set_ns_fn, &enable);

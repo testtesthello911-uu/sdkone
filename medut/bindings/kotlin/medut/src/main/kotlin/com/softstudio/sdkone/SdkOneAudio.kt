@@ -25,6 +25,9 @@ class SdkOneAudio internal constructor() {
     fun setAecSuppressionLevel(level: Float) =
         gate.read(null, "medut_set_aec_suppression_level") { Native.setAecSuppressionLevel(level) }
 
+    /** Which AEC backend actually runs (v5.18): 0 off, 1 suppressor, 2 WebRTC, 3 WebRTC requested but fell back to suppressor. Read this for the Report — never the requested mode. */
+    fun getAecBackend(): Int = gate.read(null, "medut_audio_get_aec_backend") { Native.getAecBackend() }
+
     fun setNoiseSuppression(enabled: Boolean) = gate.read(null, "medut_set_ns") { Native.setNs(enabled) }
 
     /** RNNoise neural denoiser, on or off.  Takes effect on the next audio

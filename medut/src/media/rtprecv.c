@@ -31,6 +31,14 @@ struct mdt_rtp_receiver {
 	uint32_t pseq;                 /**< Sequence number for incoming RTP */
 	bool pseq_set;                 /**< True if sequence number is set   */
 	bool rtp_estab;                /**< True if RTP stream established   */
+	/* Symmetric RTP latch (v5.18): source of the last-seen media
+	 * packet, how many consecutive packets came from it, and whether
+	 * a latch has been applied yet.  Only touched in
+	 * mdt_rtprecv_decode under mtx. */
+	struct sa symm_src;
+	unsigned symm_count;
+	bool symm_seen;
+	bool symm_latched;
 	RE_ATOMIC bool run;            /**< True if RX thread is running     */
 	RE_ATOMIC bool stop;           /**< True if RX thread should stop    */
 	bool start_rtcp;               /**< Start RTCP flag                  */
@@ -91,6 +99,7 @@ enum work_type {
 	WORK_RTPESTAB,
 	WORK_PTCHANGED,
 	WORK_MNATCONNH,
+	WORK_SYMM,
 };
 
 
@@ -107,6 +116,9 @@ struct work {
 			struct sa raddr1;
 			struct sa raddr2;
 		} mnat;
+		/* Symmetric RTP latch (v5.18): source of the packet that
+		 * moved the TX destination. */
+		struct sa symm;
 	} u;
 };
 
@@ -195,6 +207,32 @@ static void pass_mnat_work(struct mdt_rtp_receiver *rx, const struct sa *raddr1,
 	w->rx   = rx;
 	sa_cpy(&w->u.mnat.raddr1, raddr1);
 	sa_cpy(&w->u.mnat.raddr2, raddr2);
+
+	re_thread_async_main_id((intptr_t)rx, NULL, async_work_main, w);
+}
+
+
+/* Symmetric RTP latch (v5.18): report a packet source to the stream
+ * on the main thread, mirroring pass_mnat_work.  The stream applies
+ * it in mdt_stream_symm_latched(); called with rx->mtx held, and the
+ * direct path takes strm->tx.lock — lock order rx->mtx -> tx.lock,
+ * and no code takes them in the reverse order (the send path and
+ * mnat_connected take tx.lock alone). */
+static void pass_symm_work(struct mdt_rtp_receiver *rx, const struct sa *src)
+{
+	struct work *w;
+
+	if (!re_atomic_rlx(&rx->run)) {
+		mdt_stream_symm_latched(rx->strm, src);
+		return;
+	}
+
+	w = mem_zalloc(sizeof(*w), work_destructor);
+	if (!w)
+		return;
+	w->type = WORK_SYMM;
+	w->rx   = rx;
+	sa_cpy(&w->u.symm, src);
 
 	re_thread_async_main_id((intptr_t)rx, NULL, async_work_main, w);
 }
@@ -518,6 +556,31 @@ void mdt_rtprecv_decode(const struct sa *src, const struct rtp_header *hdr,
 	}
 
 	rx->ts_last = tmr_jiffies();
+
+	/* Symmetric RTP latch (v5.18): the peer behind NAT signals a
+	 * private address in SDP but sends from its public one.  Latch
+	 * the TX destination to where the media actually comes from.
+	 * The first packet latches at once; a changed source needs 3
+	 * consecutive packets, so one stray packet cannot flap the
+	 * destination.  The stream applies the latch (WORK_SYMM) and
+	 * ignores it once ICE nominated a pair. */
+	if (src) {
+		bool same = rx->symm_seen &&
+			    sa_cmp(&rx->symm_src, src, SA_ALL);
+		if (!same) {
+			sa_cpy(&rx->symm_src, src);
+			rx->symm_count = 1;
+			rx->symm_seen = true;
+		}
+		else {
+			rx->symm_count++;
+		}
+		if ((!rx->symm_latched && rx->symm_count == 1) ||
+		    (rx->symm_latched && rx->symm_count == 3)) {
+			rx->symm_latched = true;
+			pass_symm_work(rx, src);
+		}
+	}
 
 	mdt_metric_add_packet(rx->metric, mbuf_get_left(mb));
 
@@ -1032,6 +1095,9 @@ static void async_work_main(int err, void *arg)
 			mdt_stream_mnat_connected(rx->strm,
 					      &w->u.mnat.raddr1,
 					      &w->u.mnat.raddr2);
+			break;
+		case WORK_SYMM:
+			mdt_stream_symm_latched(rx->strm, &w->u.symm);
 			break;
 		default:
 			break;

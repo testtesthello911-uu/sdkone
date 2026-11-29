@@ -2237,6 +2237,16 @@ MEDUT_EXPORT void medut_set_aec(bool enable);
 MEDUT_EXPORT int medut_set_aec_mode(medut_aec_mode_t mode);
 
 /**
+ * Which AEC backend actually runs right now (v5.18) — not which one was
+ * requested.  0 = off (or never initialised), 1 = built-in suppressor,
+ * 2 = WebRTC AEC3, 3 = WebRTC was requested but the library was absent
+ * and the call fell back to the suppressor.  Safe from any thread; the
+ * Report reads this so it can never claim WebRTC while the phone runs
+ * the suppressor.
+ */
+MEDUT_EXPORT int medut_audio_get_aec_backend(void);
+
+/**
  * Tune the built-in TX echo suppressor aggressiveness.  SUPPRESSOR mode only.
  * 0.0 = no TX suppression (passes through even when far end is loud).
  * 1.0 = maximum suppression (default — −16.5 dB floor on TX when RX active).

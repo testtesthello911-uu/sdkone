@@ -102,6 +102,9 @@
 #ifdef SOFTSTUDIO_CONFERENCE
 #include "../media/ss_conf.h"
 #endif
+/* v5.18: sample-rate conversion (ss_auresamp.c) — ungated, it is core
+ * to every call (see the file comment). */
+#include "ss_auresamp.h"
 
 /* ── Shared atomic gain state ───────────────────────────────────────────── */
 
@@ -195,6 +198,22 @@ void bsdk_ap_effective(struct bsdk_ap_effective *e)
 	                (bsdk_audio_external_selected()
 	                 ? re_atomic_rlx(&s_supp_external_req)
 	                 : !bsdk_platform_has_aec());
+}
+
+/* Live AEC backend for the Report (v5.18): 0 = off (or never initialised),
+ * 1 = built-in suppressor, 2 = WebRTC AEC3, 3 = WebRTC was asked for but
+ * fell back to the suppressor (library absent).  Reads the same atomics
+ * pick_backend() wrote at init — the Report can finally say which
+ * canceller actually runs instead of which one was requested. */
+int bsdk_ap_get_backend(void)
+{
+	unsigned backend = re_atomic_rlx(&s_backend);
+
+	if (backend == BACKEND_WEBRTC)
+		return 2;
+	if (backend == BACKEND_SUPPRESSOR)
+		return re_atomic_rlx(&s_webrtc_fallback) ? 3 : 1;
+	return 0;
 }
 
 void bsdk_ap_log_chain(const char *why)
@@ -1279,6 +1298,13 @@ void bsdk_audio_processing_init(bool ns, bool agc,
 	 * sees the decoded frame. */
 	mdt_aufilt_register(fl, &ss_conf_filter);
 #endif
+	/* v5.18: sample-rate conversion, registered LAST so on TX it runs
+	 * after the whole chain (all processing at the device's native
+	 * rate; resample at the encode boundary) and on RX it runs first
+	 * (dec filters run in reverse list order — the decoded frame is
+	 * resampled to the play rate before spk_gain and the player).
+	 * Ungated: ON and OFF builds alike. */
+	mdt_aufilt_register(fl, &ss_auresamp_filter);
 
 	bsdk_ap_log_chain("init");
 }
@@ -1303,4 +1329,5 @@ void bsdk_audio_processing_close(void)
 #ifdef SOFTSTUDIO_CONFERENCE
 	mdt_aufilt_unregister(&ss_conf_filter);
 #endif
+	mdt_aufilt_unregister(&ss_auresamp_filter);
 }

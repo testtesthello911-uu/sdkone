@@ -1474,6 +1474,12 @@ JNIEXPORT void FN(setAecSuppressionLevel)(JNIEnv *env, jclass cls, jfloat level)
 	medut_set_aec_suppression_level(level);
 }
 
+JNIEXPORT jint FN(getAecBackend)(JNIEnv *env, jclass cls)
+{
+	(void)env; (void)cls;
+	return medut_audio_get_aec_backend();
+}
+
 JNIEXPORT void FN(setNs)(JNIEnv *env, jclass cls, jboolean on)
 {
 	(void)env; (void)cls;

@@ -443,6 +443,38 @@ void mdt_stream_mnat_connected(struct mdt_stream *strm, const struct sa *raddr1,
 }
 
 
+/* Symmetric RTP (v5.18, C-C1): a media packet arrived from an address
+ * the SDP never named — the peer is behind NAT and signals a private
+ * address while sending from its public one.  Latch the TX destination
+ * to the address the media actually comes from, so our replies reach
+ * the peer instead of a dead private address.
+ *
+ * Never fights ICE: once the NAT module nominated a pair
+ * (mnat_connected), it owns the destination and the latch is ignored.
+ * Runs on the main thread via WORK_SYMM, or directly from the RX
+ * thread when the receiver thread is not running. */
+void mdt_stream_symm_latched(struct mdt_stream *strm, const struct sa *src)
+{
+	if (!strm || !src)
+		return;
+
+	if (strm->mnat && strm->mnat_connected)
+		return;
+
+	mtx_lock(strm->tx.lock);
+	if (sa_cmp(&strm->tx.raddr_rtp, src, SA_ALL)) {
+		mtx_unlock(strm->tx.lock);
+		return;
+	}
+	MDT_INFO("stream: '%s' symmetric RTP: TX dest %J -> %J\n",
+		 media_name(strm->type), &strm->tx.raddr_rtp, src);
+	sa_cpy(&strm->tx.raddr_rtp, src);
+	if (strm->rtcp_mux)
+		sa_cpy(&strm->tx.raddr_rtcp, src);
+	mtx_unlock(strm->tx.lock);
+}
+
+
 static int sender_init(struct mdt_sender *tx)
 {
 	int err;

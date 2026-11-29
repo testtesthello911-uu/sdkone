@@ -406,6 +406,10 @@ void mdt_stream_process_rtcp(struct mdt_stream *strm, struct rtcp_msg *msg);
 int mdt_stream_start_mediaenc(struct mdt_stream *strm);
 void mdt_stream_mnat_connected(struct mdt_stream *strm, const struct sa *raddr1,
 			   const struct sa *raddr2);
+/* Symmetric RTP (v5.18): an incoming media packet arrived from an
+ * address the SDP never named — latch the TX destination to it.
+ * See mdt_stream_symm_latched() in stream.c. */
+void mdt_stream_symm_latched(struct mdt_stream *strm, const struct sa *src);
 int mdt_stream_alloc(struct mdt_stream **sp, struct list *streaml,
 		 const struct mdt_stream_param *prm,
 		 const struct mdt_config_avt *cfg,
