@@ -37,7 +37,8 @@ extern "C" void bsdk_apm_destroy(struct bsdk_apm *apm)
 	delete apm_of(apm);   /* virtual: the library's own deleting dtor */
 }
 
-extern "C" void bsdk_apm_configure(struct bsdk_apm *apm, bool aec, bool ns)
+extern "C" void bsdk_apm_configure(struct bsdk_apm *apm, bool aec, bool ns,
+				   int ns_level)
 {
 	AudioProcessing *p = apm_of(apm);
 	if (!p)
@@ -45,10 +46,43 @@ extern "C" void bsdk_apm_configure(struct bsdk_apm *apm, bool aec, bool ns)
 
 	AudioProcessing::Config c = p->GetConfig();
 	c.echo_canceller.enabled    = aec;
+	/* v14 (H-S1-2): the phone path runs AEC3 in mobile mode — the
+	 * desktop canceller is heavier and more aggressive, and on a
+	 * cheap phone the CPU load makes audio choppy and double-talk
+	 * clips speech (H-AEC-1).  The host/CI build keeps desktop
+	 * mode: it is the same AEC3, just not the phone tuning. */
+#ifdef __ANDROID__
+	c.echo_canceller.mobile_mode = true;
+#else
 	c.echo_canceller.mobile_mode = false;
+#endif
 	c.high_pass_filter.enabled  = true;
 	c.noise_suppression.enabled = ns;
-	c.noise_suppression.level   = AudioProcessing::Config::NoiseSuppression::kHigh;
+	/* v14 (H-S1-3): the NS level is per route, not hardcoded kHigh
+	 * any more — earpiece/wired/BT run kModerate, speaker kHigh.
+	 * The caller (processing.c) already caps the level at kModerate
+	 * while RNNoise is on (H-S1-4).  Out-of-range input falls back
+	 * to kModerate, the default.  The high-pass filter has no
+	 * cutoff knob in the 1.3 Config API (bool only): its cutoff is
+	 * WebRTC-internal, 2nd-order Butterworth at ~100 Hz at 16/32/
+	 * 48 kHz (~50 Hz at 8 kHz — no dedicated 8 kHz coefficient
+	 * set, the 16 kHz set is reused), against the R1 aaec HP of
+	 * 80 Hz (G11, verified in the 1.3 source). */
+	switch (ns_level) {
+	case 0:
+		c.noise_suppression.level =
+		    AudioProcessing::Config::NoiseSuppression::kLow;
+		break;
+	case 2:
+		c.noise_suppression.level =
+		    AudioProcessing::Config::NoiseSuppression::kHigh;
+		break;
+	case 1:
+	default:
+		c.noise_suppression.level =
+		    AudioProcessing::Config::NoiseSuppression::kModerate;
+		break;
+	}
 	/* v14 (SoftDial v5.19): in-APM AGC — GainController1, adaptive
 	 * digital (the R1 aaec AGC, and the SDK Five apm.cc pattern against
 	 * this same webrtc-audio-processing 1.3).  The APM's own AGC runs

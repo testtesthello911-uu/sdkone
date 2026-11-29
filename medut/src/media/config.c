@@ -77,20 +77,37 @@ void mdt_config_init(const medut_config_t *cfg)
 	s_cfg.call.max_calls        = 4;
 	s_cfg.call.hold_other_calls = true;
 
-	/* Audio pipeline: 16-bit PCM throughout, a 20..160 ms playout
-	 * buffer, telephone-event on payload type 101. */
+	/* Audio pipeline: 16-bit PCM throughout, a 40..240 ms playout
+	 * buffer (v14, M5: v6.4 audio_buffer 40-240, was stock 20..160),
+	 * telephone-event on payload type 101. */
 	s_cfg.audio.src_fmt    = AUFMT_S16LE;
 	s_cfg.audio.play_fmt   = AUFMT_S16LE;
 	s_cfg.audio.enc_fmt    = AUFMT_S16LE;
 	s_cfg.audio.dec_fmt    = AUFMT_S16LE;
-	s_cfg.audio.buffer.min = 20;
-	s_cfg.audio.buffer.max = 160;
+	s_cfg.audio.buffer.min = 40;
+	s_cfg.audio.buffer.max = 240;
 	s_cfg.audio.telev_pt   = 101;
+	/* v14 (C8): G.711 legs run the DSP chain at 48 kHz, converted
+	 * at the codec edges by ss_auresamp (TX: chain -> codec rate,
+	 * RX: codec rate -> play rate).  Default true; the runtime
+	 * setter is medut_set_transcode(). */
+	s_cfg.audio.transcode  = cfg->transcode;
 
-	/* RTP.  dscp_rtp is a DSCP value; the socket takes the TOS byte. */
+	/* RTP.  dscp_rtp is a DSCP value; the socket takes the TOS byte.
+	 * Port range (v14, S1-2): 0/0 in the config means the default
+	 * 1024..49152. */
 	s_cfg.avt.rtp_tos       = (uint8_t)(cfg->dscp_rtp << 2);
-	s_cfg.avt.rtp_ports.min = 1024;
-	s_cfg.avt.rtp_ports.max = 49152;
+	s_cfg.avt.rtp_ports.min = cfg->rtp_min_port ?
+				  cfg->rtp_min_port : 1024;
+	s_cfg.avt.rtp_ports.max = cfg->rtp_max_port ?
+				  cfg->rtp_max_port : 49152;
+	/* An inverted range (min > max) is a config error, not a
+	 * narrow range: fall back to the default instead of handing
+	 * the socket allocator an empty pool. */
+	if (s_cfg.avt.rtp_ports.min > s_cfg.avt.rtp_ports.max) {
+		s_cfg.avt.rtp_ports.min = 1024;
+		s_cfg.avt.rtp_ports.max = 49152;
+	}
 	s_cfg.avt.rtp_stats     = cfg->stats_interval_ms > 0;
 	s_cfg.avt.rtp_timeout   = cfg->rtp_timeout_s;
 	s_cfg.avt.rxmode        = RECEIVE_MODE_MAIN;
@@ -103,4 +120,49 @@ void mdt_config_init(const medut_config_t *cfg)
 
 	s_rtp_ports.min = (uint16_t)s_cfg.avt.rtp_ports.min;
 	s_rtp_ports.max = (uint16_t)s_cfg.avt.rtp_ports.max;
+}
+
+
+/* v14 (C8): runtime transcode flag — takes effect on calls established
+ * after the call, like the other media config (streams snapshot it). */
+void mdt_config_set_transcode(bool on)
+{
+	s_cfg.audio.transcode = on;
+}
+
+
+/* v14 (S1-2): runtime RTP port range — the ICE port pool
+ * (mdt_rtp_ports()) and the media socket allocator (s_cfg) both read
+ * it at allocation, so it takes effect on streams opened after the
+ * call.  0/0 restores the default 1024..49152; min is clamped to
+ * 1024..65535, max to min..65535. */
+void mdt_config_set_rtp_ports(uint32_t *min_port, uint32_t *max_port)
+{
+	uint32_t lo = min_port ? *min_port : 0;
+	uint32_t hi = max_port ? *max_port : 0;
+
+	if (lo == 0 && hi == 0) {
+		lo = 1024;
+		hi = 49152;
+	}
+	if (lo < 1024)
+		lo = 1024;
+	if (lo > 65535)
+		lo = 65535;
+	if (hi < lo)
+		hi = lo;
+	if (hi > 65535)
+		hi = 65535;
+
+	s_cfg.avt.rtp_ports.min = lo;
+	s_cfg.avt.rtp_ports.max = hi;
+	s_rtp_ports.min = (uint16_t)lo;
+	s_rtp_ports.max = (uint16_t)hi;
+
+	/* Write the effective range back, so the caller's cfg mirror
+	 * stores what the allocator actually uses. */
+	if (min_port)
+		*min_port = lo;
+	if (max_port)
+		*max_port = hi;
 }

@@ -170,6 +170,14 @@ data class SdkOneConfig(
     val traceSdpDiff: Boolean = CDefaults.c.trace_sdp_diff,
     val pcapPath: String? = null,
     val logLevel: LogLevel = LogLevel.of(CDefaults.c.log_level),
+
+    // RTP (v14, S1-2)
+    /** RTP/RTCP port range for media sockets; 0/0 = the default
+     *  1024..49152.  Narrow it (e.g. 10000..20000) when a firewall
+     *  only opens a small range; the ICE port pool uses the same
+     *  range.  Runtime: [SdkOneAudio.setRtpPortRange]. */
+    val rtpMinPort: Int = CDefaults.c.rtp_min_port,
+    val rtpMaxPort: Int = CDefaults.c.rtp_max_port,
 )
 
 /** Configuration for one SIP account (medut_account_config_t). */

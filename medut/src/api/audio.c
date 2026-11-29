@@ -3,6 +3,7 @@
  */
 
 #include "bsdk.h"
+#include "../audio/ss_vad.h"   /* ss_vad_set_enabled (v14, S1-1) */
 #include <math.h>
 
 
@@ -312,6 +313,18 @@ void medut_set_aec_suppression_level(float level)
 	 * Mapping inverted because floor is a minimum gain, not a suppression amount. */
 	bsdk_aec_floor_store(1.0f - level * 0.85f);
 	g_bsdk.cfg.aec_suppression_level = level;
+
+	/* v14 (H-S1-5): the suppressor is OFF on the phone (backend
+	 * WEBRTC), so the floor above is a no-op there — map the same
+	 * per-route level to the APM NS level instead (the app already
+	 * sends this per route: earpiece/wired 0.5, speaker 0.85).
+	 * level <= 0.6 -> kModerate, > 0.6 -> kHigh.  The dedicated
+	 * medut_set_ns_level() writes the same atomic; the last call
+	 * wins, and the app sends consistent values for both.  This
+	 * fires only on explicit runtime calls — there is no internal
+	 * caller, so init's default 1.0 never overrides the kModerate
+	 * default. */
+	bsdk_ap_set_ns_level(level <= 0.6f ? 1 : 2);
 }
 
 /* v5.18: which AEC backend actually runs — 0 off, 1 suppressor,
@@ -332,6 +345,78 @@ void medut_set_ns(bool enable)
 void medut_set_rnnoise(bool enable)
 {
 	bsdk_dispatch_sync(set_rnnoise_fn, &enable);
+}
+
+/* v14 (H-S1-1): RNNoise mode — 0 off, 1 encode-only, 2 encode+decode.
+ * The cfg mirror is mode != 0 (medut_set_rnnoise() maps true to 1). */
+static void set_rnnoise_mode_fn(void *arg)
+{
+	int mode = *(int *)arg;
+	bsdk_ap_set_rnnoise_mode(mode);
+	g_bsdk.cfg.rnnoise = mode != 0;
+}
+
+void medut_set_rnnoise_mode(int mode)
+{
+	bsdk_dispatch_sync(set_rnnoise_mode_fn, &mode);
+}
+
+/* v14 (H-S1-3/G10): APM NS level — 0 kLow, 1 kModerate, 2 kHigh. */
+static void set_ns_level_fn(void *arg)
+{
+	bsdk_ap_set_ns_level(*(int *)arg);
+}
+
+void medut_set_ns_level(int level)
+{
+	bsdk_dispatch_sync(set_ns_level_fn, &level);
+}
+
+/* v14 (C8): G.711 <-> 48 kHz live-path transcode on/off.  Takes
+ * effect on calls established after the call. */
+static void set_transcode_fn(void *arg)
+{
+	bool on = *(bool *)arg;
+	mdt_config_set_transcode(on);
+	g_bsdk.cfg.transcode = on;
+}
+
+void medut_set_transcode(bool enable)
+{
+	bsdk_dispatch_sync(set_transcode_fn, &enable);
+}
+
+/* v14 (S1-1): VAD on/off.  Default ON; AUTO maps to ON.  The VAD
+ * only measures, so off is a pass-through with isVoiceActive false. */
+static void set_vad_fn(void *arg)
+{
+	ss_vad_set_enabled(*(bool *)arg);
+}
+
+void medut_set_vad(bool enable)
+{
+	bsdk_dispatch_sync(set_vad_fn, &enable);
+}
+
+/* v14 (S1-2): RTP port range.  0/0 restores the default 1024..49152;
+ * otherwise the range is clamped in mdt_config_set_rtp_ports(). */
+typedef struct {
+	uint32_t min_port;
+	uint32_t max_port;
+} rtp_ports_ctx_t;
+
+static void set_rtp_ports_fn(void *arg)
+{
+	rtp_ports_ctx_t *ctx = arg;
+	mdt_config_set_rtp_ports(&ctx->min_port, &ctx->max_port);
+	g_bsdk.cfg.rtp_min_port = ctx->min_port;
+	g_bsdk.cfg.rtp_max_port = ctx->max_port;
+}
+
+void medut_set_rtp_port_range(uint32_t min_port, uint32_t max_port)
+{
+	rtp_ports_ctx_t ctx = { .min_port = min_port, .max_port = max_port };
+	bsdk_dispatch_sync(set_rtp_ports_fn, &ctx);
 }
 
 void medut_set_agc(bool enable)

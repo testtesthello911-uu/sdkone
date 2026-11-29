@@ -154,11 +154,18 @@ static RE_ATOMIC bool     s_webrtc_fallback;/* WEBRTC asked for, library absent 
 static RE_ATOMIC bool     s_user_ns;
 static RE_ATOMIC bool     s_user_agc;
 static RE_ATOMIC bool     s_aec_on;
-/* RNNoise denoiser (ss_rnnoise.c): on by default when the build has it.
- * Read per frame by the filter; written by bsdk_ap_set_rnnoise() on the
- * re thread.  The filter destroys its state on disable and recreates it
- * lazily on enable — bypass-only, no keep-warm. */
-static RE_ATOMIC bool     s_rnnoise_on;
+/* RNNoise denoiser (ss_rnnoise.c), v14 (H-S1-1) mode-split: 0 = off,
+ * 1 = encode-only (TX mic), 2 = encode+decode.  Read per frame by the
+ * filter; written by bsdk_ap_set_rnnoise_mode() on the re thread.
+ * The filter destroys its state on disable and recreates it lazily
+ * on enable — bypass-only, no keep-warm. */
+static RE_ATOMIC uint32_t s_rnnoise_mode;
+/* APM noise-suppression level (v14, H-S1-3/G10): 0 = kLow,
+ * 1 = kModerate (default — earpiece/wired/BT), 2 = kHigh (speaker).
+ * Written by bsdk_ap_set_ns_level() and by the aec-suppression
+ * mapping in medut_set_aec_suppression_level(); read at every APM
+ * (re)configure, capped at kModerate while RNNoise is on (H-S1-4). */
+static RE_ATOMIC uint32_t s_ns_level;
 /* The app asked for the suppressor (medut_set_aec_mode) while it owns the
  * device.  The one way the suppressor runs on an app-owned device, on every
  * platform: taking the device over never switches it on by itself, and
@@ -266,11 +273,13 @@ void bsdk_ap_log_chain(const char *why)
 	 * mic" is the first question worth answering when a caller reports that
 	 * the far end cannot hear them — on a device, from a log, without a
 	 * debugger. */
-	MDT_INFO("Medut: TX chain [%s]: mic_gain=%s ns=%s agc=%s aec=%s rnnoise=%s\n",
+	MDT_INFO("Medut: TX chain [%s]: mic_gain=%s ns=%s(%d) agc=%s aec=%s rnnoise=%s\n",
 	     why ? why : "",
 	     load_f(&g_mic_gain_bits) != 1.0f ? "on" : "unity/bypass",
-	     ns, agc, aec,
-	     re_atomic_rlx(&s_rnnoise_on) ? "on" : "off");
+	     ns, bsdk_ap_ns_level_effective(), agc, aec,
+	     bsdk_ap_rnnoise_on()
+	     ? (bsdk_ap_rnnoise_decode_on() ? "on (enc+dec)" : "on (enc)")
+	     : "off");
 }
 
 void bsdk_ap_set_ns(bool on)
@@ -282,13 +291,62 @@ void bsdk_ap_set_ns(bool on)
 
 bool bsdk_ap_rnnoise_on(void)
 {
-	return re_atomic_rlx(&s_rnnoise_on);
+	return re_atomic_rlx(&s_rnnoise_mode) >= 1;
+}
+
+/* v14 (H-S1-1): the decode path runs only in mode 2. */
+bool bsdk_ap_rnnoise_decode_on(void)
+{
+	return re_atomic_rlx(&s_rnnoise_mode) == 2;
 }
 
 void bsdk_ap_set_rnnoise(bool on)
 {
-	re_atomic_rlx_set(&s_rnnoise_on, on);
-	bsdk_ap_log_chain("set_rnnoise");
+	/* Compat: true means encode-only (mode 1); the decode path
+	 * needs an explicit medut_set_rnnoise_mode(2). */
+	bsdk_ap_set_rnnoise_mode(on ? 1 : 0);
+}
+
+void bsdk_ap_set_rnnoise_mode(int mode)
+{
+	if (mode < 0)
+		mode = 0;
+	if (mode > 2)
+		mode = 2;
+	re_atomic_rlx_set(&s_rnnoise_mode, (uint32_t)mode);
+	/* The NS cap (H-S1-4) is applied at configure time, so a mode
+	 * change must re-apply the APM config on live calls. */
+	re_atomic_rlx_add(&s_webrtc_gen, 1u);
+	bsdk_ap_log_chain("set_rnnoise_mode");
+}
+
+/* Requested NS level (0..2), before the RNNoise cap. */
+int bsdk_ap_ns_level(void)
+{
+	return (int)re_atomic_rlx(&s_ns_level);
+}
+
+/* Effective NS level (v14, H-S1-4): while RNNoise is on, the level is
+ * capped at kModerate — two strong denoisers in series (NS kHigh +
+ * RNNoise) each eat a little speech. */
+int bsdk_ap_ns_level_effective(void)
+{
+	int level = (int)re_atomic_rlx(&s_ns_level);
+
+	if (bsdk_ap_rnnoise_on() && level > 1)
+		level = 1;
+	return level;
+}
+
+void bsdk_ap_set_ns_level(int level)
+{
+	if (level < 0)
+		level = 0;
+	if (level > 2)
+		level = 2;
+	re_atomic_rlx_set(&s_ns_level, (uint32_t)level);
+	re_atomic_rlx_add(&s_webrtc_gen, 1u);
+	bsdk_ap_log_chain("set_ns_level");
 }
 
 void bsdk_ap_set_agc(bool on)
@@ -988,7 +1046,8 @@ static struct ap_call *webrtc_call_get(const struct mdt_audio *au)
 	struct bsdk_ap_effective e;
 	bsdk_ap_effective(&e);
 	c->cfg_gen = re_atomic_rlx(&s_webrtc_gen);
-	bsdk_apm_configure(c->apm, e.webrtc_aec, e.webrtc_ns);
+	bsdk_apm_configure(c->apm, e.webrtc_aec, e.webrtc_ns,
+			       bsdk_ap_ns_level_effective());
 	return c;
 }
 
@@ -1055,7 +1114,8 @@ static int webrtc_encode(struct mdt_aufilt_enc_st *st, struct auframe *af)
 
 	uint32_t gen = re_atomic_rlx(&s_webrtc_gen);
 	if (!c->c_active || gen != c->cfg_gen) {
-		bsdk_apm_configure(c->apm, e.webrtc_aec, e.webrtc_ns);
+		bsdk_apm_configure(c->apm, e.webrtc_aec, e.webrtc_ns,
+			       bsdk_ap_ns_level_effective());
 		c->cfg_gen  = gen;
 		c->c_active = true;
 	}
@@ -1276,7 +1336,8 @@ void bsdk_audio_processing_init(bool ns, bool agc,
 	re_atomic_rlx_set(&s_backend, (unsigned)pick_backend(aec_mode));
 	re_atomic_rlx_set(&s_user_ns,  ns);
 	re_atomic_rlx_set(&s_user_agc, agc);
-	re_atomic_rlx_set(&s_rnnoise_on, rnnoise);
+	re_atomic_rlx_set(&s_rnnoise_mode, rnnoise ? 1u : 0u);
+	re_atomic_rlx_set(&s_ns_level, 1u);  /* kModerate (H-S1-3) */
 	re_atomic_rlx_set(&s_aec_on,   aec_mode != MEDUT_AEC_OFF);
 	re_atomic_rlx_set(&s_supp_external_req, false);
 	re_atomic_rlx_set(&s_external_vp, false);

@@ -330,6 +330,8 @@ static void fill_config(JNIEnv *env, jobject o, medut_config_t *c,
 	copy_codec_names(env, o, pl, c->audio_codec_names, &c->audio_codec_name_count);
 	c->dscp_sip = (uint8_t)get_i(env, o, "dscpSip");
 	c->dscp_rtp = (uint8_t)get_i(env, o, "dscpRtp");
+	c->rtp_min_port = (uint32_t)get_i(env, o, "rtpMinPort");
+	c->rtp_max_port = (uint32_t)get_i(env, o, "rtpMaxPort");
 
 	c->aec_mode = (medut_aec_mode_t)get_enum(env, o, "aecMode", SIG_E("AecMode"));
 	c->ns  = get_z(env, o, "noiseSuppression");
@@ -502,6 +504,8 @@ static void fill_raw_config(JNIEnv *env, jobject o, const medut_config_t *c)
 	SET_I(o, c, media_enc);
 	SET_I(o, c, dscp_sip);
 	SET_I(o, c, dscp_rtp);
+	SET_I(o, c, rtp_min_port);
+	SET_I(o, c, rtp_max_port);
 	SET_I(o, c, aec_mode);
 	SET_Z(o, c, ns);
 	SET_Z(o, c, agc);
@@ -1505,6 +1509,42 @@ JNIEXPORT void FN(setRnnoise)(JNIEnv *env, jclass cls, jboolean on)
 {
 	(void)env; (void)cls;
 	medut_set_rnnoise(on);
+}
+
+/* v14 (H-S1-1): RNNoise mode — 0 off, 1 encode-only, 2 encode+decode. */
+JNIEXPORT void FN(setRnnoiseMode)(JNIEnv *env, jclass cls, jint mode)
+{
+	(void)env; (void)cls;
+	medut_set_rnnoise_mode(mode);
+}
+
+/* v14 (H-S1-3/G10): APM NS level — 0 kLow, 1 kModerate, 2 kHigh. */
+JNIEXPORT void FN(setNsLevel)(JNIEnv *env, jclass cls, jint level)
+{
+	(void)env; (void)cls;
+	medut_set_ns_level(level);
+}
+
+/* v14 (C8): G.711 <-> 48 kHz live-path transcode on/off. */
+JNIEXPORT void FN(setTranscode)(JNIEnv *env, jclass cls, jboolean on)
+{
+	(void)env; (void)cls;
+	medut_set_transcode(on);
+}
+
+/* v14 (S1-1): VAD on/off; AUTO maps to ON. */
+JNIEXPORT void FN(setVad)(JNIEnv *env, jclass cls, jboolean on)
+{
+	(void)env; (void)cls;
+	medut_set_vad(on);
+}
+
+/* v14 (S1-2): RTP port range; 0/0 restores the default 1024..49152. */
+JNIEXPORT void FN(setRtpPortRange)(JNIEnv *env, jclass cls, jint min_port,
+				   jint max_port)
+{
+	(void)env; (void)cls;
+	medut_set_rtp_port_range((uint32_t)min_port, (uint32_t)max_port);
 }
 
 JNIEXPORT void FN(setAgc)(JNIEnv *env, jclass cls, jboolean on)

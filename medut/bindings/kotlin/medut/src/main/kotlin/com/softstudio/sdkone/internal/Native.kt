@@ -94,6 +94,16 @@ internal object Native {
     @JvmStatic external fun getAecBackend(): Int
     @JvmStatic external fun setNs(on: Boolean)
     @JvmStatic external fun setRnnoise(on: Boolean)
+    /** v14 (H-S1-1): RNNoise mode — 0 off, 1 encode-only, 2 encode+decode. */
+    @JvmStatic external fun setRnnoiseMode(mode: Int)
+    /** v14 (H-S1-3/G10): APM NS level — 0 kLow, 1 kModerate (default), 2 kHigh. */
+    @JvmStatic external fun setNsLevel(level: Int)
+    /** v14 (C8): G.711 <-> 48 kHz live-path transcode on/off (default true). */
+    @JvmStatic external fun setTranscode(on: Boolean)
+    /** v14 (S1-1): VAD on/off (default ON; AUTO maps to ON). */
+    @JvmStatic external fun setVad(on: Boolean)
+    /** v14 (S1-2): RTP port range; 0/0 restores the default 1024..49152. */
+    @JvmStatic external fun setRtpPortRange(minPort: Int, maxPort: Int)
     @JvmStatic external fun setAgc(on: Boolean)
     @JvmStatic external fun setMicGainDb(db: Float)
     @JvmStatic external fun setSpeakerGainDb(db: Float)

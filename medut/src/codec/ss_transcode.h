@@ -42,4 +42,13 @@ int medut_transcode_pcm48_to_g711(struct medut_transcode *t,
 				  const int16_t *pcm48, size_t pcm48c,
 				  int alaw);
 
+/* The two resample halves (v14, C8 live path) — PCM only, no G.711
+ * coding.  Same chunk rule: 80 <-> 480 samples per 10 ms chunk. */
+int medut_transcode_pcm8_to_pcm48(struct medut_transcode *t,
+				  int16_t *pcm48, size_t *pcm48c,
+				  const int16_t *pcm8, size_t pcm8c);
+int medut_transcode_pcm48_to_pcm8(struct medut_transcode *t,
+				  int16_t *pcm8, size_t *pcm8c,
+				  const int16_t *pcm48, size_t pcm48c);
+
 #endif

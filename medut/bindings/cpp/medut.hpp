@@ -988,6 +988,13 @@ typedef struct {
 	int                  audio_codec_count;
 	uint8_t              dscp_sip;  /* 0 = OS default; 24 = AF31 */
 	uint8_t              dscp_rtp;  /* 0 = OS default; 46 = EF */
+	/** RTP/RTCP port range for media sockets (v14, S1-2).  0/0 =
+	 *  the default 1024..49152.  Narrow it (e.g. 10000..20000)
+	 *  when a firewall only opens a small range; the ICE port
+	 *  pool uses the same range.  Runtime:
+	 *  medut_set_rtp_port_range(). */
+	uint32_t             rtp_min_port;
+	uint32_t             rtp_max_port;
 	bool                 enable_video; /* reserved for future video support */
 
 	/* ── Audio processing ─────────────────────────────────────────── */
@@ -1466,14 +1473,35 @@ typedef struct {
 	bool                            ice_multipath;
 
 	/**
-	 * RNNoise neural denoiser on the TX path (48 kHz mono only; other
-	 * formats pass through untouched).  Default true — the filter always
-	 * ran when the build had it.  Flip it at runtime with
-	 * medut_set_rnnoise(); off is a bit-exact pass-through, and the
+	 * RNNoise neural denoiser (v14, H-S1-1: mode-split).
+	 * Default false (mode 0, OFF — the user's standing rule and
+	 * the reference smooth build, where the mic cleaner was forced
+	 * off).  Flip it at runtime with medut_set_rnnoise() — true
+	 * means encode-only (mode 1, TX mic) — or medut_set_rnnoise_mode()
+	 * for mode 2 (encode+decode).  Mode 2 denoises the speaker path
+	 * too, which doubles the speech-clipping risk and feeds AEC3 a
+	 * denoised far-end reference; the app only offers it as an
+	 * explicit choice.  Off is a bit-exact pass-through, and the
 	 * state is destroyed on disable and recreated lazily on enable.
 	 * Appended 2026-11-28; keep new fields after this one.
 	 */
 	bool                            rnnoise;
+
+	/**
+	 * G.711 <-> 48 kHz transcode in the live path (v14, C8).
+	 * Default true: a G.711 leg (PCMA/PCMU, 8 kHz wire codec) runs
+	 * its DSP chain at 48 kHz — mic capture and playout open at
+	 * 48 kHz, ss_auresamp converts at the codec edges (TX: chain
+	 * -> codec rate before the encoder; RX: codec rate -> play
+	 * rate before the decode filters) — while the wire codec stays
+	 * G.711.  The 8 kHz narrowband highs do not come back; the
+	 * leg sounds cleaner/smoother, not wideband.  Real HD is
+	 * wire-Opus (Opus-first offer).  Flip it at runtime with
+	 * medut_set_transcode(); takes effect on calls established
+	 * after the call.  Appended 2026-11-29; keep new fields after
+	 * this one.
+	 */
+	bool                            transcode;
 
 } medut_config_t;
 
@@ -2320,6 +2348,14 @@ MEDUT_EXPORT int medut_audio_get_aec_backend(void);
  * The floor is reached with the far end at −21 dBFS; below that the
  * attenuation eases off in dB, to none at −44 dBFS.
  * Takes effect on the next audio frame via atomic store; safe from any thread.
+ *
+ * v14 (H-S1-5): the same value also drives the APM noise-suppression
+ * level — the suppressor is OFF on the phone (backend WEBRTC, so its
+ * floor is a no-op there), and the app already sends this per route
+ * (earpiece/wired 0.5, speaker 0.85).  level <= 0.6 -> kModerate,
+ * > 0.6 -> kHigh.  The dedicated setter medut_set_ns_level() writes
+ * the same level; the last call wins, and the app sends consistent
+ * values for both.
  */
 MEDUT_EXPORT void medut_set_aec_suppression_level(float level);
 
@@ -2349,14 +2385,72 @@ MEDUT_EXPORT void medut_set_agc(bool enable);
  * Enable/disable the RNNoise neural denoiser globally (takes effect on the
  * next audio frame, including mid-call).
  *
- * Off is a bit-exact pass-through: the filter destroys its DenoiseState on
- * disable and recreates it lazily on enable, so nothing runs the RNN while
- * it is off (no keep-warm).  Re-enabling starts from a fresh state, like
+ * v14 (H-S1-1): true means encode-only (mode 1, TX mic); the decode
+ * path stays a bit-exact pass-through.  Use medut_set_rnnoise_mode(2)
+ * for encode+decode.  Off (false, mode 0) is a bit-exact pass-through
+ * on both paths: the filter destroys its DenoiseState on disable and
+ * recreates it lazily on enable, so nothing runs the RNN while it is
+ * off (no keep-warm).  Re-enabling starts from a fresh state, like
  * the gate and AGC.  Only 48 kHz mono frames are denoised; anything else
  * passes through either way.  Mirrors to cfg.rnnoise.  In a build without
  * RNNoise this is a no-op that still records the preference.
  */
 MEDUT_EXPORT void medut_set_rnnoise(bool enable);
+
+/**
+ * RNNoise mode (v14, H-S1-1).  0 = off (both paths bit-exact), 1 =
+ * encode-only (TX mic; the default when the denoiser is on), 2 =
+ * encode+decode (RX speaker path denoised too).  Out-of-range values
+ * are clamped to 0..2.  Takes effect on the next audio frame,
+ * including mid-call.  Mode 2 doubles the speech-clipping risk and
+ * feeds AEC3 a denoised far-end reference — offer it only as an
+ * explicit user choice, never as a default.  Mirrors to cfg.rnnoise
+ * (mode != 0).
+ */
+MEDUT_EXPORT void medut_set_rnnoise_mode(int mode);
+
+/**
+ * APM noise-suppression level, per route (v14, H-S1-3/G10).  0 = kLow,
+ * 1 = kModerate (default — earpiece/wired/BT), 2 = kHigh (speaker).
+ * Out-of-range values are clamped to 0..2.  Takes effect on the next
+ * audio frame: live calls re-apply their APM config.  The app sends
+ * this on every route change, next to setAecSuppressionLevel().
+ *
+ * v14 (H-S1-4): while RNNoise is on, the level is capped at kModerate
+ * — two strong denoisers in series (NS kHigh + RNNoise) each eat a
+ * little speech.  The cap applies at configure time, so toggling
+ * RNNoise re-caps live calls too.
+ */
+MEDUT_EXPORT void medut_set_ns_level(int level);
+
+/**
+ * G.711 <-> 48 kHz live-path transcode on/off (v14, C8).  Default true
+ * (see medut_config_t.transcode).  Takes effect on calls established
+ * after the call; a call already up keeps its rate.  When off, a G.711
+ * leg runs its whole chain at 8 kHz, as before v14.
+ */
+MEDUT_EXPORT void medut_set_transcode(bool enable);
+
+/**
+ * Voice activity detection on/off (v14, S1-1).  Default ON — the VAD
+ * only measures (it never modifies audio); the latest result is
+ * exposed via the isVoiceActive status.  Off is a pass-through: no
+ * measurement, isVoiceActive reads false, frame counters freeze.
+ * Takes effect on the next audio frame, including mid-call.  The
+ * app's AUTO value maps to ON (the engine default, D9): call
+ * setVad(true) to return to AUTO.
+ */
+MEDUT_EXPORT void medut_set_vad(bool enable);
+
+/**
+ * RTP/RTCP port range (v14, S1-2).  0/0 restores the default
+ * 1024..49152.  Otherwise min is clamped to 1024..65535 and max to
+ * min..65535.  Takes effect on streams opened after the call (the ICE
+ * port pool and the media socket allocator both read the range at
+ * allocation); a call already up keeps its ports.
+ */
+MEDUT_EXPORT void medut_set_rtp_port_range(uint32_t min_port,
+					   uint32_t max_port);
 
 /**
  * Set manual microphone (TX) gain in dB.  Clamped to [-20, +20].
@@ -2512,6 +2606,24 @@ MEDUT_EXPORT int medut_transcode_pcm48_to_g711(struct medut_transcode *t,
 					       uint8_t *g711, size_t *g711c,
 					       const int16_t *pcm48, size_t pcm48c,
 					       int alaw);
+
+/**
+ * The two resample halves of the same object (v14, C8 live path) — PCM
+ * only, no G.711 coding: pcm8_to_pcm48 upsamples 8 kHz PCM to 48 kHz
+ * (libre auresamp FIR, ratio 6), pcm48_to_pcm8 downsamples back.
+ * Frames must be whole 10 ms chunks (80 <-> 480 samples per chunk;
+ * multi-chunk frames are looped).  Returns 0, or an errno (EINVAL on
+ * a wrong length, ENOMEM when the output buffer is too small, EIO on
+ * a resampler error).  Each object serves one direction of one call —
+ * the FIR keeps streaming state, so objects are never shared across
+ * calls or directions.
+ */
+MEDUT_EXPORT int medut_transcode_pcm8_to_pcm48(struct medut_transcode *t,
+					       int16_t *pcm48, size_t *pcm48c,
+					       const int16_t *pcm8, size_t pcm8c);
+MEDUT_EXPORT int medut_transcode_pcm48_to_pcm8(struct medut_transcode *t,
+					       int16_t *pcm8, size_t *pcm8c,
+					       const int16_t *pcm48, size_t pcm48c);
 
 /**
  * Send a keepalive/reachability probe (SIP OPTIONS) for one account now.

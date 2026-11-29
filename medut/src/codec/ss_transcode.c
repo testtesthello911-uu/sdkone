@@ -252,3 +252,64 @@ int medut_transcode_pcm48_to_g711(struct medut_transcode *t,
 	*g711c = nchunks * 80;
 	return 0;
 }
+
+
+int medut_transcode_pcm8_to_pcm48(struct medut_transcode *t,
+				 int16_t *pcm48, size_t *pcm48c,
+				 const int16_t *pcm8, size_t pcm8c)
+{
+	size_t nchunks, c;
+
+	if (!t || !t->up_ok || !pcm48 || !pcm48c || !pcm8 || pcm8c == 0 ||
+	    pcm8c % 80 != 0)
+		return EINVAL;
+
+	nchunks = pcm8c / 80;
+	if (*pcm48c < nchunks * 480)
+		return ENOMEM;
+
+	for (c = 0; c < nchunks; c++) {
+		size_t upc = 480;
+
+		if (auresamp(&t->up, pcm48 + c * 480, &upc,
+			     pcm8 + c * 80, 80) != 0 || upc != 480)
+			return EIO;
+	}
+
+	*pcm48c = nchunks * 480;
+	return 0;
+}
+
+
+int medut_transcode_pcm48_to_pcm8(struct medut_transcode *t,
+				 int16_t *pcm8, size_t *pcm8c,
+				 const int16_t *pcm48, size_t pcm48c)
+{
+	size_t nchunks, c;
+
+	if (!t || !t->down_ok || !pcm8 || !pcm8c || !pcm48 || pcm48c == 0 ||
+	    pcm48c % 480 != 0)
+		return EINVAL;
+
+	nchunks = pcm48c / 480;
+	if (*pcm8c < nchunks * 80)
+		return ENOMEM;
+
+	for (c = 0; c < nchunks; c++) {
+		/* Same scratch rule as pcm48_to_g711: the FIR filters
+		 * in place at the INPUT length first, so the scratch
+		 * must hold 480 samples, not the 80 the decimation
+		 * produces. */
+		int16_t tmp[480];
+		size_t dnc = 480;
+
+		if (auresamp(&t->down, tmp, &dnc, pcm48 + c * 480, 480) != 0 ||
+		    dnc != 80)
+			return EIO;
+
+		memcpy(pcm8 + c * 80, tmp, sizeof(int16_t) * 80);
+	}
+
+	*pcm8c = nchunks * 80;
+	return 0;
+}

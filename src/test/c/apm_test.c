@@ -65,7 +65,7 @@ int main(void)
 	check("apm.create", apm != NULL);
 	if (!apm)
 		return 1;
-	bsdk_apm_configure(apm, true, true);
+	bsdk_apm_configure(apm, true, true, 1);  /* v14 (H-S1-3): kModerate, the new default */
 
 	/* ---- AEC: identical tone on render + capture ---- */
 	in_rms = out_rms = 0;
@@ -107,7 +107,7 @@ int main(void)
 	check("apm.recreate", apm != NULL);
 	if (!apm)
 		return 1;
-	bsdk_apm_configure(apm, true, true);
+	bsdk_apm_configure(apm, true, true, 1);  /* v14 (H-S1-3): kModerate, the new default */
 	srand(12345);
 	in_rms = out_rms = 0;
 	for (i = 0; i < 200; i++) {

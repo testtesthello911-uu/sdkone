@@ -874,6 +874,28 @@ static int autx_print_pipeline(struct re_printf *pf, const struct autx *autx)
  *
  * @return 0 if success, otherwise errorcode
  */
+/* v14 (C8): G.711 legs run the DSP chain at 48 kHz while the wire
+ * codec stays G.711.  The transcode flag is global (medut_config_t.
+ * transcode, default true); the override applies only to a G.711
+ * codec (name PCMA/PCMU, 8 kHz — an 8 kHz Opus is never mistaken for
+ * G.711).  The chain itself does the conversion at the codec edges:
+ * ss_auresamp runs last on TX (48 kHz -> 8 kHz before the encoder)
+ * and first on RX (8 kHz -> 48 kHz before the decode filters), so
+ * the rate decisions below are the whole wiring — no new resample
+ * code, no transcode objects in the media path. */
+static bool tx_transcode_active(const struct mdt_audio *a)
+{
+	return a->cfg.transcode && a->tx.ac &&
+	       mdt_aucodec_is_g711(a->tx.ac);
+}
+
+static bool rx_transcode_active(const struct mdt_audio *a)
+{
+	return a->cfg.transcode && mdt_aurecv_codec(a->aur) &&
+	       mdt_aucodec_is_g711(mdt_aurecv_codec(a->aur));
+}
+
+
 static int aufilt_setup(struct mdt_audio *a, struct list *aufiltl)
 {
 	struct mdt_aufilt_prm encprm, plprm;
@@ -893,6 +915,13 @@ static int aufilt_setup(struct mdt_audio *a, struct list *aufiltl)
 	aufilt_param_set(&plprm, mdt_aurecv_codec(a->aur), a->cfg.play_fmt);
 	if (a->cfg.srate_play && a->cfg.srate_play != plprm.srate) {
 		plprm.srate = a->cfg.srate_play;
+	}
+	/* v14 (C8): a G.711 leg decodes at 48 kHz — the playout rate is
+	 * the codec rate (8 kHz) unless the app pinned srate_play. */
+	if (rx_transcode_active(a) && !a->cfg.srate_play) {
+		plprm.srate = 48000;
+		MDT_INFO("audio: transcode active: %s 8k -> 48k chain (RX)\n",
+			 mdt_aurecv_codec(a->aur)->name);
 	}
 
 	if (a->cfg.channels_play && a->cfg.channels_play != plprm.ch) {
@@ -961,6 +990,15 @@ static int start_source(struct autx *tx, struct mdt_audio *a, struct list *ausrc
 
 	if (a->cfg.srate_src && a->cfg.srate_src != srate_dsp) {
 		srate_dsp = a->cfg.srate_src;
+	}
+	/* v14 (C8): a G.711 leg captures at 48 kHz — the source rate is
+	 * the codec rate (8 kHz) unless the app pinned srate_src.  The
+	 * ausrc opens at 48 kHz; ss_auresamp downsamples to 8 kHz at
+	 * the encode boundary, before encode_rtp_send's rate check. */
+	if (tx_transcode_active(a) && !a->cfg.srate_src) {
+		srate_dsp = 48000;
+		MDT_INFO("audio: transcode active: %s 8k -> 48k chain (TX)\n",
+			 ac->name);
 	}
 	if (a->cfg.channels_src && a->cfg.channels_src != channels_dsp) {
 		channels_dsp = a->cfg.channels_src;

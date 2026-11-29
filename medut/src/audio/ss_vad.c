@@ -43,6 +43,26 @@ static unsigned s_voiced;        /* 1 = last TX frame was voiced */
 static unsigned s_voiced_frames;
 static unsigned s_total_frames;
 
+/* Runtime on/off (v14, S1-1): default ON — the VAD only measures, it
+ * never modifies audio.  Off is a pass-through: no measurement,
+ * ss_vad_is_voiced() reads false, counters freeze.  The app's AUTO
+ * value maps to ON (the engine default). */
+static RE_ATOMIC bool s_vad_on = true;
+
+
+bool ss_vad_is_enabled(void)
+{
+	return re_atomic_rlx(&s_vad_on);
+}
+
+
+void ss_vad_set_enabled(bool on)
+{
+	re_atomic_rlx_set(&s_vad_on, on);
+	if (!on)
+		re_atomic_rlx_set(&s_voiced, 0u);
+}
+
 
 int ss_vad_is_voiced(void)
 {
@@ -134,6 +154,13 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 
 	if (!st || !af || !af->sampv || !af->sampc)
 		return EINVAL;
+
+	/* Off (S1-1): pass through unmeasured, and report unvoiced —
+	 * the counters freeze while off. */
+	if (!re_atomic_rlx(&s_vad_on)) {
+		re_atomic_rlx_set(&s_voiced, 0u);
+		return 0;
+	}
 
 	/* The VAD measures a mono frame; anything else passes through
 	 * untouched (the audio is never modified by this filter). */

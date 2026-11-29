@@ -181,7 +181,8 @@ static int decode_update(struct mdt_aufilt_dec_st **stp, void **ctx,
 
 /* Shared frame runner (v14): one direction's path, either the encoder's
  * or the decoder's.  The toggle/state rules are the same both ways. */
-static int rnnoise_run(struct rnnoise_path *p, struct auframe *af)
+static int rnnoise_run(struct rnnoise_path *p, struct auframe *af,
+		       bool decode)
 {
 	float in[480], out[480];
 	int16_t *sampv;
@@ -190,7 +191,10 @@ static int rnnoise_run(struct rnnoise_path *p, struct auframe *af)
 	if (!p || !af || !af->sampv || !af->sampc)
 		return EINVAL;
 
-	/* Runtime toggle (medut_set_rnnoise): off is a bit-exact pass-through.
+	/* Runtime toggle (medut_set_rnnoise / medut_set_rnnoise_mode,
+	 * v14 H-S1-1 mode-split): the encode path runs in mode >= 1,
+	 * the decode path only in mode 2.  Off is a bit-exact
+	 * pass-through.
 	 * The state is destroyed on disable and recreated lazily on enable —
 	 * bypass-only, no keep-warm: the RNN must not burn CPU while off.
 	 * A fresh state on re-enable matches the gate/AGC pattern in
@@ -198,7 +202,7 @@ static int rnnoise_run(struct rnnoise_path *p, struct auframe *af)
 	 * here, on the audio thread that owns the state, never from the setter.
 	 * A frame already in flight keeps the state it started with; the next
 	 * frame sees the new setting. */
-	if (!bsdk_ap_rnnoise_on()) {
+	if (decode ? !bsdk_ap_rnnoise_decode_on() : !bsdk_ap_rnnoise_on()) {
 		if (p->st) {
 			rnnoise_destroy(p->st);
 			p->st = NULL;
@@ -307,7 +311,7 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 {
 	if (!st)
 		return EINVAL;
-	return rnnoise_run(&((struct ss_rnnoise_enc *)st)->path, af);
+	return rnnoise_run(&((struct ss_rnnoise_enc *)st)->path, af, false);
 }
 
 
@@ -315,7 +319,7 @@ static int decode_frame(struct mdt_aufilt_dec_st *st, struct auframe *af)
 {
 	if (!st)
 		return EINVAL;
-	return rnnoise_run(&((struct ss_rnnoise_dec *)st)->path, af);
+	return rnnoise_run(&((struct ss_rnnoise_dec *)st)->path, af, true);
 }
 
 

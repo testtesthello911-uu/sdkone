@@ -25,6 +25,8 @@ internal class RawConfig {
     @JvmField var media_enc = 0
     @JvmField var dscp_sip = 0
     @JvmField var dscp_rtp = 0
+    @JvmField var rtp_min_port = 0
+    @JvmField var rtp_max_port = 0
     @JvmField var aec_mode = 0
     @JvmField var ns = false
     @JvmField var agc = false

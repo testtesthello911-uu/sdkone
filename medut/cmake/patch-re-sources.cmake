@@ -2359,3 +2359,40 @@ medut_patch("${SOURCE_DIR}/src/sip/sip.c"
 	list_flush(&sip->medut_verifyl);  /* Medut-patched */
 ]=]
 "sip destructor: free the recorded verification decisions")
+
+# ---------------------------------------------------------------------------
+# v14 (M16): sip/auth.c — tolerate ONE failed authentication attempt
+#
+# Stock libre fails a 401/407 challenge outright (EAUTH) when it is not
+# marked stale.  A registrar that rejects the first response — a
+# clock-skewed nonce, a realm the client answered slightly wrong — then
+# never gets a second chance, and REGISTER fails until the next retry
+# cycle.  Only a second consecutive failure (realm->nc == 2) is a hard
+# refusal.  The normal REGISTER flow is unchanged: the first 401 arrives
+# with nc == 1 and falls through to build the response.  (Recipe patch
+# from the v6.4 reference AAR.)  Voice-neutral, registration robustness;
+# CI has no SIP-auth test, so the phone test with a real registrar is
+# the proof.
+# ---------------------------------------------------------------------------
+medut_patch("${SOURCE_DIR}/src/sip/auth.c"
+[=[
+	else {
+		if (!pl_isset(&ch.stale) || pl_strcasecmp(&ch.stale, "true")) {
+			err = EAUTH;
+			goto out;
+		}
+]=]
+[=[
+	else {
+		/* Medut-patched (v14, M16): tolerate ONE failed attempt
+		 * (nc == 1) even when the challenge is not marked stale —
+		 * a registrar that rejects the first response gets a
+		 * second chance with a fresh challenge.  Only a second
+		 * consecutive failure (nc == 2) is a hard refusal. */
+		if ((!pl_isset(&ch.stale) || pl_strcasecmp(&ch.stale, "true")) &&
+		    realm->nc == 2) {
+			err = EAUTH;
+			goto out;
+		}
+]=]
+"sip/auth.c: tolerate one failed auth attempt (nc == 2)")

@@ -228,7 +228,17 @@ void medut_config_init(medut_config_t *cfg)
 	cfg->media_stall_ms        = 4000;
 	cfg->keepalive_reregister  = true;
 	cfg->dns_srv_failover      = true;
-	cfg->rnnoise               = true;
+	/* v14 (H-S1-1/D1): RNNoise defaults OFF (mode 0).  The user's
+	 * standing rule, and the reference smooth build forced the mic
+	 * cleaner off; the app turns it on only when the user asks
+	 * (setRnnoise(true) -> encode-only mode 1). */
+	cfg->rnnoise               = false;
+	/* v14 (C8): G.711 legs run the DSP chain at 48 kHz by default. */
+	cfg->transcode             = true;
+	/* v14 (S1-2): RTP port range; 0/0 in the config means the
+	 * default 1024..49152 (applied in media/config.c). */
+	cfg->rtp_min_port          = 0;
+	cfg->rtp_max_port          = 0;
 	cfg->adaptive_bitrate      = true;
 	/* v14: the adaptation floor is 20000 (was 12000).  At 12k the
 	 * in-band FEC cannot be coded at all (adapt.c: BSDK_FEC_MIN_BR),

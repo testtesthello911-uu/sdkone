@@ -222,11 +222,11 @@ static int filter_decode_test(void)
 	if (ok)
 		printf("PASS rnnoise.filter_decode_off: 3 frames bit-exact\n");
 
-	/* ON: 100 frames, encode and decode interleaved on separate
-	 * buffers (independence: the metrics below are the decode path
-	 * alone; the encode half only proves its state survives
-	 * interleaved use). */
-	bsdk_ap_set_rnnoise(true);
+	/* ON (mode 2, encode+decode — v14 H-S1-1): 100 frames, encode
+	 * and decode interleaved on separate buffers (independence:
+	 * the metrics below are the decode path alone; the encode half
+	 * only proves its state survives interleaved use). */
+	bsdk_ap_set_rnnoise_mode(2);
 	srand(12345);
 	for (f = 0; f < FRAMES; f++) {
 		gen_pcm(pcm, f);
@@ -273,6 +273,22 @@ static int filter_decode_test(void)
 			printf("PASS rnnoise.filter_decode_sine: ratio %.2f\n", sine_ratio);
 		}
 	}
+
+	/* v14 (H-S1-1): mode 1 — encode denoises, decode is bit-exact
+	 * (the decode path runs only in mode 2). */
+	bsdk_ap_set_rnnoise_mode(1);
+	srand(999);
+	for (f = 0; f < 3; f++) {
+		gen_pcm(pcm, f);
+		memcpy(orig, pcm, sizeof(pcm));
+		if (ss_rnnoise_filter.dech(dec, &af) != 0 ||
+		    memcmp(pcm, orig, sizeof(pcm)) != 0) {
+			printf("FAIL rnnoise.filter_decode_mode1: frame %d not bit-exact\n", f);
+			ok = 0;
+		}
+	}
+	if (ok)
+		printf("PASS rnnoise.filter_decode_mode1: 3 frames bit-exact (decode off)\n");
 
 	mem_deref(enc);
 	mem_deref(dec);

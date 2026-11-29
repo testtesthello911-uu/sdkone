@@ -170,6 +170,80 @@ static void test_silence(void)
 	medut_transcode_destroy(t);
 }
 
+/* v14 (C8 live path): the two PCM resample halves — an 8 kHz tone
+ * upsampled to 48 kHz and back must come back with correlation
+ * >= 0.85 (lag search, FIR priming skipped).  Pure resample, no
+ * G.711 coding, so the loss is FIR-only. */
+static double max_corr8(const int16_t *a, const int16_t *b, size_t n)
+{
+	double best = -2.0;
+	int lag;
+
+	for (lag = -160; lag <= 160; lag++) {
+		double sa = 0, sb = 0, sab = 0;
+		size_t i, cnt = 0;
+		for (i = 160; i < n; i++) {
+			long j = (long)i + lag;
+			if (j < 160 || j >= (long)n)
+				continue;
+			double x = a[i], y = b[j];
+			sa += x * x; sb += y * y; sab += x * y;
+			cnt++;
+		}
+		if (cnt == 0 || sa == 0 || sb == 0)
+			continue;
+		double c = sab / sqrt(sa * sb);
+		if (c > best)
+			best = c;
+	}
+	return best;
+}
+
+static void test_pcm_roundtrip(void)
+{
+	struct medut_transcode *t = NULL;
+	static int16_t pcm8[800], pcm48[4800], back8[800];
+	size_t outc;
+	double corr;
+	int err, i;
+
+	CHECK(medut_transcode_create(&t) == 0 && t != NULL,
+	      "pcm: create failed");
+	if (!t)
+		return;
+
+	/* 440 Hz tone at 8 kHz, 100 ms. */
+	for (i = 0; i < 800; i++)
+		pcm8[i] = (int16_t)(12000.0 * sin(2.0 * M_PI * 440.0 * i / 8000));
+
+	outc = 4800;
+	err = medut_transcode_pcm8_to_pcm48(t, pcm48, &outc, pcm8, 800);
+	CHECK(err == 0 && outc == 4800,
+	      "pcm8->48: err %d out %zu, want 0/4800", err, outc);
+
+	outc = 800;
+	err = medut_transcode_pcm48_to_pcm8(t, back8, &outc, pcm48, 4800);
+	CHECK(err == 0 && outc == 800,
+	      "pcm48->8: err %d out %zu, want 0/800", err, outc);
+
+	corr = max_corr8(pcm8, back8, 800);
+	printf("  pcm 8k<->48k round-trip corr=%.3f\n", corr);
+	CHECK(corr >= 0.85, "pcm round-trip corr %.3f < 0.85", corr);
+
+	/* Error paths: wrong lengths, short buffer, NULL handle. */
+	outc = 4800;
+	err = medut_transcode_pcm8_to_pcm48(t, pcm48, &outc, pcm8, 81);
+	CHECK(err == EINVAL, "pcm8 81 samples -> err %d, want EINVAL", err);
+	outc = 100;
+	err = medut_transcode_pcm8_to_pcm48(t, pcm48, &outc, pcm8, 800);
+	CHECK(err == ENOMEM, "pcm short buffer -> err %d, want ENOMEM", err);
+	outc = 800;
+	err = medut_transcode_pcm48_to_pcm8(NULL, back8, &outc, pcm48, 4800);
+	CHECK(err == EINVAL, "pcm null handle -> err %d, want EINVAL", err);
+
+	medut_transcode_destroy(t);
+}
+
 static void test_errors(void)
 {
 	struct medut_transcode *t = NULL;
@@ -215,6 +289,7 @@ int main(void)
 	test_roundtrip(0);
 	test_roundtrip(1);
 	test_silence();
+	test_pcm_roundtrip();
 	test_errors();
 
 	libre_close();

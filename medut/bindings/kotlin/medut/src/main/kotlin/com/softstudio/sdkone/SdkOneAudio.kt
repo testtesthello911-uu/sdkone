@@ -33,8 +33,48 @@ class SdkOneAudio internal constructor() {
     fun setNoiseSuppression(enabled: Boolean) = gate.read(null, "medut_set_ns") { Native.setNs(enabled) }
 
     /** RNNoise neural denoiser, on or off.  Takes effect on the next audio
-     *  frame, including mid-call; off is a bit-exact pass-through. */
+     *  frame, including mid-call; off is a bit-exact pass-through.
+     *  v14 (H-S1-1): on means encode-only (mode 1, TX mic) — use
+     *  [setRnnoiseMode] for mode 2 (encode+decode). */
     fun setRnnoise(enabled: Boolean) = gate.read(null, "medut_set_rnnoise") { Native.setRnnoise(enabled) }
+
+    /** RNNoise mode (v14, H-S1-1): 0 = off, 1 = encode-only (TX mic),
+     *  2 = encode+decode (RX speaker path too).  Default 0.  Mode 2
+     *  doubles the speech-clipping risk and feeds AEC3 a denoised
+     *  far-end reference — offer it only as an explicit user choice. */
+    fun setRnnoiseMode(mode: Int) =
+        gate.read(null, "medut_set_rnnoise_mode") { Native.setRnnoiseMode(mode) }
+
+    /** APM noise-suppression level, per route (v14, H-S1-3/G10):
+     *  0 = kLow, 1 = kModerate (default — earpiece/wired/BT),
+     *  2 = kHigh (speaker).  While RNNoise is on, the level is capped
+     *  at kModerate (H-S1-4).  Takes effect on the next audio frame;
+     *  live calls re-apply their APM config.  Call this on every route
+     *  change, next to [setAecSuppressionLevel] — the two write the
+     *  same level and the last call wins. */
+    fun setNoiseSuppressionLevel(level: Int) =
+        gate.read(null, "medut_set_ns_level") { Native.setNsLevel(level) }
+
+    /** G.711 <-> 48 kHz live-path transcode on/off (v14, C8; default
+     *  true).  A G.711 leg runs its DSP chain at 48 kHz while the wire
+     *  codec stays G.711; the leg sounds cleaner/smoother, not
+     *  wideband — the 8 kHz highs do not come back.  Takes effect on
+     *  calls established after the call. */
+    fun setTranscode(enabled: Boolean) =
+        gate.read(null, "medut_set_transcode") { Native.setTranscode(enabled) }
+
+    /** Voice activity detection on/off (v14, S1-1; default ON).  The
+     *  VAD only measures — it never modifies audio; off is a
+     *  pass-through and [isVoiceActive] reads false.  The app's AUTO
+     *  value maps to ON (the engine default). */
+    fun setVad(enabled: Boolean) = gate.read(null, "medut_set_vad") { Native.setVad(enabled) }
+
+    /** RTP port range for media sockets (v14, S1-2): e.g. 10000..20000
+     *  when a firewall only opens a small range.  0/0 restores the
+     *  default 1024..49152.  Takes effect on streams opened after the
+     *  call; a call already up keeps its ports. */
+    fun setRtpPortRange(minPort: Int, maxPort: Int) =
+        gate.read(null, "medut_set_rtp_port_range") { Native.setRtpPortRange(minPort, maxPort) }
 
     fun setAutoGainControl(enabled: Boolean) = gate.read(null, "medut_set_agc") { Native.setAgc(enabled) }
 

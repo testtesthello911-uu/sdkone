@@ -46,6 +46,16 @@ class SdkOneNetwork internal constructor() {
         Native.setDnsSrvFailover(enabled)
     }
 
+    /** Pin the nameservers the engine resolves with (v14, S1-3) —
+     *  the per-engine custom-DNS setter: the app passes the resolvers
+     *  from its own settings (Ps6w) or from
+     *  ConnectivityManager.getLinkProperties().dnsServers.  Delegates
+     *  to [SdkOneDns.setNameserversCsv]; an empty list clears the pin
+     *  and the stack re-reads the system source.  No hardcoded
+     *  fallback nameserver: a wrong resolver is worse than none. */
+    fun setDnsServers(dnsServers: List<String>) =
+        SdkOne.dns.setNameserversCsv(dnsServers.filter { it.isNotBlank() }.joinToString(","))
+
     /** Built-in interface poll period in seconds; 0 disables it. */
     fun setMonitorInterval(seconds: Int) = gate.read(null, "medut_network_set_monitor_interval") {
         check(Native.networkSetMonitorInterval(seconds), "medut_network_set_monitor_interval")

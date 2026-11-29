@@ -33,10 +33,12 @@ bool bsdk_webrtc_lib_available(void);
 struct bsdk_apm *bsdk_apm_create(void);
 void bsdk_apm_destroy(struct bsdk_apm *apm);
 
-/* Echo canceller and noise suppressor on or off.  The high-pass filter is
- * always on: AEC3 expects it, and it takes out the DC and rumble a laptop
- * microphone picks up. */
-void bsdk_apm_configure(struct bsdk_apm *apm, bool aec, bool ns);
+/* Echo canceller and noise suppressor on or off, plus the NS level
+ * (0 = kLow, 1 = kModerate, 2 = kHigh; out of range falls back to
+ * kModerate).  The high-pass filter is always on: AEC3 expects it,
+ * and it takes out the DC and rumble a laptop microphone picks up. */
+void bsdk_apm_configure(struct bsdk_apm *apm, bool aec, bool ns,
+			int ns_level);
 
 /* Near end (microphone), processed in place. */
 int bsdk_apm_capture(struct bsdk_apm *apm, int16_t *sampv,

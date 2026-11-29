@@ -787,6 +787,17 @@ int mdt_aurecv_start_player(struct mdt_audio_recv *ar, struct list *auplayl)
 	if (ar->cfg->srate_play && ar->cfg->srate_play != srate_dsp) {
 		srate_dsp = ar->cfg->srate_play;
 	}
+	/* v14 (C8): a G.711 leg plays at 48 kHz — the player rate is
+	 * the codec rate (8 kHz) unless the app pinned srate_play.
+	 * The aubuf holds 48 kHz frames for the decode chain
+	 * (ss_auresamp upsamples 8 kHz -> 48 kHz first); the JB is
+	 * packet-level and untouched. */
+	if (ar->cfg->transcode && mdt_aucodec_is_g711(ac) &&
+	    !ar->cfg->srate_play) {
+		srate_dsp = 48000;
+		MDT_INFO("mdt_audio_recv: transcode active: %s 8k -> 48k chain (play)\n",
+			 ac->name);
+	}
 	if (ar->cfg->channels_play && ar->cfg->channels_play != channels_dsp) {
 		channels_dsp = ar->cfg->channels_play;
 	}

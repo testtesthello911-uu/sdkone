@@ -733,7 +733,12 @@ void bsdk_ap_set_agc(bool on);
 /* medut_set_rnnoise: the RNNoise denoiser on or off.  Read per frame by the
  * filter (ss_rnnoise.c); safe from any thread (atomic load). */
 bool bsdk_ap_rnnoise_on(void);
+bool bsdk_ap_rnnoise_decode_on(void);
 void bsdk_ap_set_rnnoise(bool on);
+void bsdk_ap_set_rnnoise_mode(int mode);
+int  bsdk_ap_ns_level(void);
+int  bsdk_ap_ns_level_effective(void);
+void bsdk_ap_set_ns_level(int level);
 /* medut_set_aec: echo control on or off, nothing else. */
 void bsdk_ap_set_aec(bool on);
 /* medut_set_aec_mode: the same, and on while the app owns the device

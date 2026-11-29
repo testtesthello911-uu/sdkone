@@ -105,6 +105,46 @@ int main(void)
 	ss_vad_filter.ench(st, &af);
 	check("vad.passthrough_exact", memcmp(sampv, keep, sizeof(sampv)) == 0);
 
+	/* 4. runtime off/on (v14, S1-1): off is a pass-through — the
+	 * tone is unmeasured (is_voiced 0, counters frozen); back on,
+	 * the tone is voiced again. */
+	ss_vad_stats_get(&voiced, &total);
+	{
+		uint32_t voiced_off = voiced, total_off = total;
+		ss_vad_set_enabled(false);
+		for (i = 0; i < 20; i++) {
+			auframe_init(&af, AUFMT_S16LE, sampv, FR10, SRATE, 1);
+			err = ss_vad_filter.ench(st, &af);
+			if (err)
+				break;
+		}
+		check("vad.off_ench_ok", err == 0);
+		ss_vad_stats_get(&voiced, &total);
+		printf("  off: voiced=%u total=%u is_voiced=%d\n",
+		       voiced, total, ss_vad_is_voiced());
+		check("vad.off_unmeasured",
+		      voiced == voiced_off && total == total_off &&
+		      ss_vad_is_voiced() == 0);
+		check("vad.off_passthrough",
+		      memcmp(sampv, keep, sizeof(sampv)) == 0);
+		ss_vad_set_enabled(true);
+		for (i = 0; i < 50; i++) {
+			int j;
+			for (j = 0; j < FR10; j++)
+				sampv[j] = (int16_t)(12000.0 * sin(2.0 * M_PI * 440.0 *
+					(i * FR10 + j) / SRATE));
+			auframe_init(&af, AUFMT_S16LE, sampv, FR10, SRATE, 1);
+			err = ss_vad_filter.ench(st, &af);
+			if (err)
+				break;
+		}
+		ss_vad_stats_get(&voiced, &total);
+		printf("  back on: voiced=%u total=%u is_voiced=%d\n",
+		       voiced, total, ss_vad_is_voiced());
+		check("vad.back_on_voiced",
+		      voiced >= voiced_off + 40 && ss_vad_is_voiced() == 1);
+	}
+
 	mem_deref(st);
 	libre_close();
 

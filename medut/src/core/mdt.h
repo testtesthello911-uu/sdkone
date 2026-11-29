@@ -276,6 +276,11 @@ void mdt_jbuf_configure(medut_jbuf_type_t type, uint32_t min_ms,
 /* v14 (B-05 A3): initial JB depth [ms] for streams opened from now on
  * (0 = the minimum depth). */
 void mdt_jbuf_configure_init(uint32_t init_ms);
+/* v14 (C8): runtime transcode flag — takes effect on calls established
+ * after the call, like the other media config (streams snapshot it). */
+void mdt_config_set_transcode(bool on);
+/* v14 (S1-2): runtime RTP port range; 0/0 restores the default. */
+void mdt_config_set_rtp_ports(uint32_t *min_port, uint32_t *max_port);
 
 /* ── Audio devices (audio.c) ───────────────────────────────────────────── */
 
