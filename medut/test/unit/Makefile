@@ -12,7 +12,8 @@ SYSROOT ?= ../../build/linux-x86_64/sysroot
 ifneq ($(wildcard $(SYSROOT)/include/re/re.h),)
 TESTS += test_ws_pin test_audio_external test_fmtp_bitrate \
          test_dispatch_starve test_ice_sdp test_ice_pair test_ice_agent \
-         test_ice_mod test_ice_turn_stream test_audio_processing
+         test_ice_mod test_ice_turn_stream test_audio_processing \
+         test_sdp_proto_downgrade
 # The WebRTC run needs the library's headers to build; it SKIPs at runtime
 # when the library itself cannot be loaded.
 ifeq ($(shell pkg-config --exists webrtc-audio-processing-1 && echo y),y)
@@ -67,6 +68,17 @@ test_ws_pin: test_ws_pin.c ../../src/api/ws_path.c
 	  -I$(SYSROOT)/include -I$(SYSROOT)/include/re -I../../include \
 	  -o $@ $^ -L$(SYSROOT)/lib \
 	  -lre -lssl -lcrypto -lpthread -lz \
+	  $(LDFLAGS)
+
+# Pins the Soft Call One v1.0 no-audio defect (2026-11-29): an SDES
+# RTP/SAVP offer answered with plain RTP/AVP must keep the remote
+# port and find the remote format — which only happens when the
+# media line carries the alt protos the SDES fix sets.  Links libre
+# only, from the host sysroot.
+test_sdp_proto_downgrade: test_sdp_proto_downgrade.c
+	$(CC) $(CFLAGS) -Wno-unused-parameter \
+	  -I$(SYSROOT)/include -I$(SYSROOT)/include/re \
+	  -o $@ $^ -L$(SYSROOT)/lib -lre -lssl -lcrypto -lpthread -lz \
 	  $(LDFLAGS)
 
 test_dns_parallel: test_dns_parallel.c

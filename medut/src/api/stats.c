@@ -420,19 +420,37 @@ static const char *fill_audio_stats(medut_ev_media_stats_t *s,
 		s->mos_lq_rx = rx.lq;
 		s->mos_cq_rx = rx.cq;
 
+		/* No RTP at all, no MOS: with zero packets the E-model /
+		 * simplified formula reads its vacuous ceiling (4.41 for
+		 * Opus) from zero loss and zero jitter — a call that never
+		 * carried audio reports a perfect score (Soft Call One
+		 * v1.0, amarip 123: MOS 4.41 with Jitter —, Loss —,
+		 * RTT —).  0 means "not measured"; the Report shows —. */
+		if (s->packets_sent == 0 && s->packets_received == 0) {
+			s->mos_lq = 0.f;
+			s->mos_cq = 0.f;
+			s->mos_lq_rx = 0.f;
+			s->mos_cq_rx = 0.f;
+		}
+
 		if (advance) {
 			lc->stats_prev_jb_discard = jb_discard_total;
 			lc->stats_prev_jb_get     = jb_get_total;
 			if (ms->jb_valid)
 				lc->stats_prev_jb_flush = ms->jb_flush;
 
-			/* Session history folds in the R factor, not the MOS:
-			 * MOS is a non-linear function of R, so averaging MOS
-			 * across ticks is not statistically meaningful. */
-			lc->stats_q_sum += tx.q;
-			lc->stats_mos_n++;
-			if (lc->stats_mos_min == 0.f || tx.lq < lc->stats_mos_min)
-				lc->stats_mos_min = tx.lq;
+			/* Same no-RTP rule as the MOS above: a silent tick
+			 * must not fold a vacuous perfect R factor into the
+			 * session average.  A tick that carried audio folds
+			 * in the R factor, not the MOS: MOS is a non-linear
+			 * function of R, so averaging MOS across ticks is
+			 * not statistically meaningful. */
+			if (s->packets_sent != 0 || s->packets_received != 0) {
+				lc->stats_q_sum += tx.q;
+				lc->stats_mos_n++;
+				if (lc->stats_mos_min == 0.f || tx.lq < lc->stats_mos_min)
+					lc->stats_mos_min = tx.lq;
+			}
 		}
 	}
 

@@ -496,15 +496,26 @@ static int media_alloc(struct mdt_menc_media **stp, struct mdt_menc_sess *sess,
 		st->sdpm = mem_ref(sdpm);
 		st->strm = strm;
 
-		if (0 == str_cmp(sdp_media_proto(sdpm), "RTP/AVP")) {
-			err = sdp_media_set_alt_protos(st->sdpm, 4,
-						       "RTP/AVP",
-						       "RTP/AVPF",
-						       "RTP/SAVP",
-						       "RTP/SAVPF");
-			if (err)
-				goto out;
-		}
+		/* Accept a plain-RTP answer to an SRTP offer (all SDES
+		 * modes, not only best-effort "srtp"): a peer that does
+		 * not do SRTP answers our RTP/SAVP offer with RTP/AVP,
+		 * and without the alt protos libre stores that proto in
+		 * m->uproto and zeroes the remote port — so
+		 * sdp_media_rformat() returns NULL, the audio never
+		 * starts, the SDP event reports codec=—, no RTP flows,
+		 * and the call sits ESTABLISHED in total silence
+		 * (Soft Call One v1.0, amarip 123: 4 calls, no sound).
+		 * The packet handlers pass plain RTP through when no
+		 * crypto was negotiated (use_srtp stays false), so the
+		 * downgrade is safe; the offer itself is unchanged
+		 * (still RTP/SAVP + a=crypto). */
+		err = sdp_media_set_alt_protos(st->sdpm, 4,
+					       "RTP/AVP",
+					       "RTP/AVPF",
+					       "RTP/SAVP",
+					       "RTP/SAVPF");
+		if (err)
+			goto out;
 
 		if (rtpsock) {
 			st->rtpsock = mem_ref(rtpsock);
