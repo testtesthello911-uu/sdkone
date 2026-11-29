@@ -176,7 +176,7 @@ build_libtiff() {
 	local abi="$1" P="$SOFTSTUDIO_DEPS_DIR/$abi"
 	fetch "https://download.osgeo.org/libtiff/tiff-$TIFF_VER.tar.gz" \
 		"$SRC/libtiff-$TIFF_VER" \
-		"https://github.com/libtiff/libtiff/archive/refs/tags/v$TIFF_VER.tar.gz" || return 1
+		"https://gitlab.com/libtiff/libtiff/-/archive/v$TIFF_VER/libtiff-v$TIFF_VER.tar.gz" || return 1
 	# Disable the optional codecs that pull in external libs SpanDSP
 	# never uses (LZMA/ZSTD/WebP/libdeflate): libtiff's CMake
 	# auto-enables them when the dev package happens to be installed,
