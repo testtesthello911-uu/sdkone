@@ -21,9 +21,14 @@
  *                  speech alone.  Not a spectral suppressor; with WebRTC in
  *                  the chain, WebRTC's own NS runs instead.
  * bsdk_agc       — RMS-based gain normaliser targeting −20 dBFS.
+ *                  v14: runs on the phone path too, max +12 dB.
  * bsdk_aec       — half-duplex echo suppressor: attenuates TX when RX is loud.
  *                  This is NOT acoustic echo cancellation.
  * bsdk_spk_gain  — fixed dB scalar on the RX path (post-jitter, pre-playback).
+ * ss_limiter     — v14: soft limiter, peak clamp ±0.98, last on TX (after
+ *                  the APM and the gains) and first on RX (decoded frame,
+ *                  before spk_gain).  No state, no lookahead — a clip
+ *                  guard, not a compressor.
  *
  * On/off
  * ──────
@@ -105,6 +110,8 @@
 /* v5.18: sample-rate conversion (ss_auresamp.c) — ungated, it is core
  * to every call (see the file comment). */
 #include "ss_auresamp.h"
+/* v14: soft limiter (ss_limiter.c) — ungated, same reason. */
+#include "ss_limiter.h"
 
 /* ── Shared atomic gain state ───────────────────────────────────────────── */
 
@@ -190,7 +197,12 @@ void bsdk_ap_effective(struct bsdk_ap_effective *e)
 	/* Not on top of the phone's own NS/AGC.  Stacked there they remove no
 	 * noise that is still in the signal and only cost speech. */
 	e->ns  = ns && !vp && backend != BACKEND_WEBRTC;
-	e->agc = agc && !vp;
+	/* v14 (SoftDial v5.19): the custom AGC runs on the phone path too
+	 * (was: agc && !vp).  R1 ran its AGC always, and the phone's own
+	 * AGC is a black box that leaves quiet talkers quiet; the APM's
+	 * GainController1 (webrtc_apm.cpp) does the fast work inside the
+	 * APM and this RMS normaliser (max +12 dB) the slow levelling. */
+	e->agc = agc;
 
 	/* On an app-owned device only when asked for: what the platform last
 	 * said about its own recorder is not about this device. */
@@ -684,7 +696,7 @@ static int ns_encode(struct mdt_aufilt_enc_st *st, struct auframe *af)
 #define AGC_DOWN_DB_PER_S 70.6f
 #define AGC_UP_DB_PER_S   8.6f
 #define AGC_GAIN_MIN_DB   (-20.0f)
-#define AGC_GAIN_MAX_DB   20.0f
+#define AGC_GAIN_MAX_DB   12.0f   /* v14: R1 aaec max gain 12 dB (was 20) */
 
 struct agc_enc_st {
 	struct mdt_aufilt_enc_st base;
@@ -1305,6 +1317,10 @@ void bsdk_audio_processing_init(bool ns, bool agc,
 	 * resampled to the play rate before spk_gain and the player).
 	 * Ungated: ON and OFF builds alike. */
 	mdt_aufilt_register(fl, &ss_auresamp_filter);
+	/* v14: soft limiter, registered LAST (after ss_auresamp_filter) so
+	 * on TX it clamps at the encode boundary and on RX it clamps the
+	 * decoded frame first.  Ungated: ON and OFF builds alike. */
+	mdt_aufilt_register(fl, &ss_limiter_filter);
 
 	bsdk_ap_log_chain("init");
 }
@@ -1330,4 +1346,5 @@ void bsdk_audio_processing_close(void)
 	mdt_aufilt_unregister(&ss_conf_filter);
 #endif
 	mdt_aufilt_unregister(&ss_auresamp_filter);
+	mdt_aufilt_unregister(&ss_limiter_filter);
 }

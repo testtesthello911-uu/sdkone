@@ -124,82 +124,88 @@ int main(void)
 	struct ss_watch_config cfg;
 	struct ss_watch *w;
 
-	/* 1. config validation */
-	cfg.enabled = 1; cfg.refresh_ms = 20000; cfg.quiet_ms = 3500; cfg.ack_ms = 9000;
+	/* 1. config validation (v14 defaults: refresh 300 s, quiet 8 s, ack 15 s) */
+	check("config.defaults",
+	      ss_watch_config_get(&cfg) == 0 &&
+	      cfg.refresh_ms == 300000 && cfg.quiet_ms == 8000 && cfg.ack_ms == 15000,
+	      NULL);
+	cfg.enabled = 1; cfg.refresh_ms = 300000; cfg.quiet_ms = 8000; cfg.ack_ms = 15000;
 	check("config.valid", ss_watch_config_validate(&cfg) == 0, NULL);
 	cfg.refresh_ms = 1000;
 	check("config.refresh_too_small", ss_watch_config_validate(&cfg) != 0, NULL);
-	cfg.refresh_ms = 120001;
+	cfg.refresh_ms = 300001;
 	check("config.refresh_too_big", ss_watch_config_validate(&cfg) != 0, NULL);
-	cfg.refresh_ms = 20000; cfg.quiet_ms = 100;
+	cfg.refresh_ms = 300000; cfg.quiet_ms = 100;
 	check("config.quiet_too_small", ss_watch_config_validate(&cfg) != 0, NULL);
-	cfg.quiet_ms = 3500; cfg.ack_ms = 1000;
+	cfg.quiet_ms = 8000; cfg.ack_ms = 1000;
 	check("config.ack_too_small", ss_watch_config_validate(&cfg) != 0, NULL);
-	cfg.ack_ms = 9000;
+	cfg.ack_ms = 15000;
 	check("config.set_get",
 	      ss_watch_config_set(&cfg) == 0 &&
 	      ss_watch_config_get(&cfg) == 0 &&
-	      cfg.refresh_ms == 20000 && cfg.quiet_ms == 3500 && cfg.ack_ms == 9000,
+	      cfg.refresh_ms == 300000 && cfg.quiet_ms == 8000 && cfg.ack_ms == 15000,
 	      NULL);
 
-	/* 2. silence -> refresh -> no answer in 9 s -> PEER_GONE -> hangup -> backup */
+	/* 2. silence -> refresh -> no answer in 15 s -> PEER_GONE -> hangup -> backup */
 	reset_stub();
 	w = ss_watch_create(&stub_ops, NULL, on_event, NULL);
 	check("watch.create", w != NULL, NULL);
 	ss_watch_start(w, 0);
 	/* rx frozen at 100 from t=0 */
-	ss_watch_poll(w, 1000); ss_watch_poll(w, 2000); ss_watch_poll(w, 3000);
+	ss_watch_poll(w, 1000); ss_watch_poll(w, 4000); ss_watch_poll(w, 7000);
 	check("silence.no_refresh_before_quiet", stub.modify_count == 0, NULL);
-	ss_watch_poll(w, 3500);
+	ss_watch_poll(w, 7999);
+	check("silence.no_refresh_before_quiet_edge", stub.modify_count == 0, NULL);
+	ss_watch_poll(w, 8000);
 	check("silence.refresh_at_quiet", stub.modify_count == 1, NULL);
-	ss_watch_poll(w, 5000);
+	ss_watch_poll(w, 15000);
 	check("silence.no_gone_before_ack", stub.hangup_count == 0 && gone_count == 0, NULL);
-	/* refresh sent at 3500, ack deadline 3500+9000=12500 */
-	ss_watch_poll(w, 12499);
+	/* refresh sent at 8000, ack deadline 8000+15000=23000 */
+	ss_watch_poll(w, 22999);
 	check("silence.no_gone_before_deadline", stub.hangup_count == 0, NULL);
-	ss_watch_poll(w, 12500);
+	ss_watch_poll(w, 23000);
 	check("silence.peer_gone_at_ack_deadline",
 	      stub.hangup_count == 1 && gone_count == 1 && ev_last == SS_WATCH_EV_PEER_GONE, ev_text);
 	/* backup hangup 1.5 s later */
-	ss_watch_poll(w, 13999);
+	ss_watch_poll(w, 24499);
 	check("silence.no_backup_before_1500", stub.hangup_count == 1, NULL);
-	ss_watch_poll(w, 14000);
+	ss_watch_poll(w, 24500);
 	check("silence.backup_hangup", stub.hangup_count == 2, NULL);
 	ss_watch_notify_closed(w);
-	ss_watch_poll(w, 20000);
+	ss_watch_poll(w, 30000);
 	check("silence.no_more_after_close", stub.hangup_count == 2, NULL);
 	ss_watch_destroy(w);
 
 	/* 3. refresh ack clears the pending refresh; live RTP after that
-	 * means no further refresh until the 20 s periodic one. */
+	 * means no further refresh until the 300 s periodic one. */
 	reset_stub();
 	w = ss_watch_create(&stub_ops, NULL, on_event, NULL);
 	ss_watch_start(w, 0);
-	ss_watch_poll(w, 3500);
+	ss_watch_poll(w, 8000);
 	check("ack.refresh_sent", stub.modify_count == 1, NULL);
-	ss_watch_notify_remote_sdp(w, 4000);
+	ss_watch_notify_remote_sdp(w, 9000);
 	{
 		uint64_t t;
-		for (t = 5000; t <= 23000; t += 1000) {
+		for (t = 10000; t <= 23000; t += 1000) {
 			stub.rx += 50;  /* live RTP: silence probe stays quiet */
 			ss_watch_poll(w, t);
 		}
 	}
 	check("ack.no_second_refresh_before_periodic", stub.modify_count == 1, NULL);
 	stub.rx += 50;
-	ss_watch_poll(w, 23500);  /* last refresh 3500 + 20000 */
-	check("ack.periodic_refresh_at_20s", stub.modify_count == 2, NULL);
+	ss_watch_poll(w, 308000);  /* last refresh 8000 + 300000 */
+	check("ack.periodic_refresh_at_300s", stub.modify_count == 2, NULL);
 	check("ack.no_false_gone", stub.hangup_count == 0 && gone_count == 0, NULL);
 	ss_watch_destroy(w);
 
-	/* 4. live call: RTP flowing, periodic refresh every 20 s, acked,
+	/* 4. live call: RTP flowing, periodic refresh every 300 s, acked,
 	 * never a false PEER_GONE. */
 	reset_stub();
 	w = ss_watch_create(&stub_ops, NULL, on_event, NULL);
 	ss_watch_start(w, 0);
 	{
 		uint64_t t;
-		for (t = 1000; t <= 25000; t += 1000) {
+		for (t = 1000; t <= 305000; t += 1000) {
 			stub.rx += 50;  /* ~50 RTP packets per second */
 			ss_watch_poll(w, t);
 			if (stub.modify_count == 1) {
@@ -225,7 +231,9 @@ int main(void)
 	ss_watch_set_onhold(w, 0, 10000);
 	ss_watch_poll(w, 13000);
 	check("hold.no_refresh_right_after_resume", stub.modify_count == 0, NULL);
-	ss_watch_poll(w, 13500);
+	ss_watch_poll(w, 17999);
+	check("hold.no_refresh_before_quiet", stub.modify_count == 0, NULL);
+	ss_watch_poll(w, 18000);
 	check("hold.refresh_quiet_after_resume", stub.modify_count == 1, NULL);
 	ss_watch_destroy(w);
 
@@ -239,7 +247,11 @@ int main(void)
 	check("net.no_refresh_during_grace", stub.modify_count == 0, NULL);
 	ss_watch_poll(w, 10000);
 	check("net.no_refresh_right_after_grace", stub.modify_count == 0, NULL);
-	ss_watch_poll(w, 12500);
+	/* The grace poll at 8000 resnapshots the quiet clock, so the
+	 * 8 s quiet probe is due at 16000, not 11000. */
+	ss_watch_poll(w, 15999);
+	check("net.no_refresh_before_quiet", stub.modify_count == 0, NULL);
+	ss_watch_poll(w, 16000);
 	check("net.refresh_quiet_after_grace", stub.modify_count == 1, NULL);
 	ss_watch_destroy(w);
 
@@ -275,6 +287,58 @@ int main(void)
 	check("stats.emitted_at_2s",
 	      stats_count == 1 && ev_last == SS_WATCH_EV_STATS &&
 	      strcmp(ev_text, "loss=3;jitter=7;rtt=42") == 0, ev_text);
+	ss_watch_destroy(w);
+
+	/* 10. 408 to an in-dialog INVITE: first failure retries once,
+	 * second consecutive 408 closes the call. */
+	reset_stub();
+	w = ss_watch_create(&stub_ops, NULL, on_event, NULL);
+	ss_watch_start(w, 0);
+	ss_watch_poll(w, 8000);
+	check("sip408.refresh_sent", stub.modify_count == 1, NULL);
+	ss_watch_notify_sip_failure(w, 408, 9000);
+	check("sip408.first_no_gone",
+	      stub.hangup_count == 0 && gone_count == 0, NULL);
+	ss_watch_poll(w, 9500);
+	check("sip408.retry_sent", stub.modify_count == 2, NULL);
+	ss_watch_notify_sip_failure(w, 408, 10000);
+	check("sip408.second_gone",
+	      stub.hangup_count == 1 && gone_count == 1 && ev_last == SS_WATCH_EV_PEER_GONE, ev_text);
+	ss_watch_destroy(w);
+
+	/* 11. failed re-INVITE transaction (sipsess): same counting. */
+	reset_stub();
+	w = ss_watch_create(&stub_ops, NULL, on_event, NULL);
+	ss_watch_start(w, 0);
+	ss_watch_poll(w, 8000);
+	check("sipsess.refresh_sent", stub.modify_count == 1, NULL);
+	ss_watch_notify_sipsess_failed(w, 9000);
+	check("sipsess.first_no_gone",
+	      stub.hangup_count == 0 && gone_count == 0, NULL);
+	ss_watch_poll(w, 9500);
+	check("sipsess.retry_sent", stub.modify_count == 2, NULL);
+	ss_watch_notify_sipsess_failed(w, 10000);
+	check("sipsess.second_gone",
+	      stub.hangup_count == 1 && gone_count == 1 && ev_last == SS_WATCH_EV_PEER_GONE, ev_text);
+	ss_watch_destroy(w);
+
+	/* 12. a live answer resets the consecutive-failure count. */
+	reset_stub();
+	w = ss_watch_create(&stub_ops, NULL, on_event, NULL);
+	ss_watch_start(w, 0);
+	ss_watch_poll(w, 8000);
+	ss_watch_notify_sip_failure(w, 408, 9000);
+	check("sip408reset.first_no_gone",
+	      stub.hangup_count == 0 && gone_count == 0, NULL);
+	ss_watch_notify_remote_sdp(w, 9500);
+	ss_watch_poll(w, 10000);
+	check("sip408reset.retry_sent", stub.modify_count == 2, NULL);
+	ss_watch_notify_sip_failure(w, 408, 11000);
+	check("sip408reset.after_ack_first_again",
+	      stub.hangup_count == 0 && gone_count == 0, NULL);
+	ss_watch_notify_sip_failure(w, 408, 12000);
+	check("sip408reset.second_after_reset_gone",
+	      stub.hangup_count == 1 && gone_count == 1, NULL);
 	ss_watch_destroy(w);
 
 	printf("ss_watch_test: %d passed, %d failed\n", passed, failed);

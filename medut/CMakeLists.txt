@@ -241,7 +241,9 @@ if(MEDUT_SRC_MODE)
   endif()
 
   # Platform audio define: src/audio/device.c registers this build's driver
-  # (platform/<os>/). Android uses OpenSL ES (sles_vc.c): AAudio needs
+  # (platform/<os>/). Android uses AAudio first (audio_aaudio.c, v14 — it
+  # dlsym-loads libaaudio.so, so API >= 26 is a runtime check, not a link
+  # dependency) with OpenSL ES (sles_vc.c) as the fallback: AAudio needs
   # API >= 26 (libaaudio.so does not exist in the android-24 sysroot) while
   # minSdk is 24.
   if(ANDROID_ABI)
@@ -1091,7 +1093,8 @@ if(MEDUT_SHARED)
       # hand, so it has to say so itself. Omitting it shipped a .so with a
       # dangling `crc32` that dlopen() rejected at load (BIND_NOW). libz.so is
       # one of Android's stable public system libraries.
-      set(_SHARED_PLATFORM_LIBS -llog -lOpenSLES -landroid -lm -lz)
+      set(_SHARED_PLATFORM_LIBS -llog -lOpenSLES -landroid -lm -lz -ldl)
+      # -ldl: audio_aaudio.c (v14) dlopen()s libaaudio.so at runtime.
       # The custom command invokes the bare clang driver, so the Android
       # target triple + sysroot must be passed explicitly (the toolchain
       # file only wires them into CMake-managed targets).

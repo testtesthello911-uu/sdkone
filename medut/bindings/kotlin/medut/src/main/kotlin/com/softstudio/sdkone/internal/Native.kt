@@ -99,6 +99,11 @@ internal object Native {
     @JvmStatic external fun setSpeakerGainDb(db: Float)
     @JvmStatic external fun setJitterBuffer(minMs: Int, maxMs: Int)
     @JvmStatic external fun setJitterBufferType(type: Int)
+    /** v14 (B-05 A3): initial JB depth in ms (0 = the minimum depth). */
+    @JvmStatic external fun setJitterBufferInitMs(ms: Int)
+    /** v14 (C2): audio driver — "auto", "aaudio" or "opensles".  Returns 0, or ENOENT when the driver is not registered. */
+    @JvmStatic external fun setAudioDriver(name: String): Int
+    @JvmStatic external fun getAudioDriver(): String?
     @JvmStatic external fun setAdaptiveBitrate(on: Boolean, minBps: Int, maxBps: Int)
     @JvmStatic external fun setOpusFecMinPct(pct: Int)
     @JvmStatic external fun audioListInputDevices(): Array<String?>
@@ -121,6 +126,19 @@ internal object Native {
     @JvmStatic external fun setStunServer(server: String?)
     @JvmStatic external fun setIceEnabled(on: Boolean)
     @JvmStatic external fun setDnsSrvFailover(on: Boolean)
+    /** v14: pinned nameservers — null clears the pin.  Returns 0, or an errno. */
+    @JvmStatic external fun setDnsNameservers(csv: String?): Int
+    @JvmStatic external fun getDnsNameservers(): String?
+    @JvmStatic external fun dnsRefresh()
+    /** v14 (C9): global codec lock — null clears it.  Returns 0, or an errno. */
+    @JvmStatic external fun setCodecLock(csv: String?): Int
+    /** v14 (C9): per-call codec list — null clears it.  Returns 0, or an errno. */
+    @JvmStatic external fun callSetCodecList(call: Long, csv: String?): Int
+    /** v14 (C8): in-engine transcode — one object per call direction-pair. */
+    @JvmStatic external fun transcodeCreate(): Long
+    @JvmStatic external fun transcodeDestroy(handle: Long)
+    @JvmStatic external fun transcodeG711ToPcm48(handle: Long, g711: ByteArray, alaw: Boolean): ShortArray?
+    @JvmStatic external fun transcodePcm48ToG711(handle: Long, pcm48: ShortArray, alaw: Boolean): ByteArray?
     @JvmStatic external fun networkLocalAddr(): String?
     @JvmStatic external fun networkIsUp(): Boolean
     @JvmStatic external fun pcapStart(path: String): Int

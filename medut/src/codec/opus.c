@@ -23,10 +23,18 @@
  */
 
 
+/* v14 (SoftDial v5.19): Opus is a voice codec — VOIP application, 64k
+ * default bitrate, mono.  R1 ("64k audio" v6.4) used opus_application
+ * voip + opus_bitrate 64000 + opus_stereo no; v13 shipped AUDIO + 32k.
+ * AUDIO mode is music-leaning (higher delay, less PLC); VOIP is the
+ * low-delay speech tuning, and 32k at call start is where quality
+ * levels off (PESQ-WB 4.53 needs the 64k the adaptive ladder returns
+ * to).  stereo=false stays the default: a mono mic coded as stereo is
+ * the same voice twice at twice the bitrate. */
 static char fmtp[256];
 
 uint32_t mdt_opus_complexity = 10;
-opus_int32 mdt_opus_application = OPUS_APPLICATION_AUDIO;
+opus_int32 mdt_opus_application = OPUS_APPLICATION_VOIP;
 opus_int32 mdt_opus_dtx = 0;   /* our own DTX switch (opus_enc.c) */
 
 
@@ -35,8 +43,8 @@ static struct mdt_aucodec opus = {
 	.name      = "opus",
 	.srate     = 48000,
 	.crate     = 48000,
-	.ch        = 2,
-	.pch       = 2,
+	.ch        = 1,
+	.pch       = 1,
 	.fmtp      = fmtp,
 	.encupdh   = mdt_opus_encode_update,
 	.ench      = mdt_opus_encode_frm,
@@ -67,7 +75,7 @@ int mdt_opus_init(const medut_opus_config_t *cfg, uint32_t expected_loss)
 	opus.fmtp              = fmtp;
 	opus.fmtp_ench         = NULL;
 	mdt_opus_complexity   = 10;
-	mdt_opus_application  = OPUS_APPLICATION_AUDIO;
+	mdt_opus_application  = OPUS_APPLICATION_VOIP;
 	mdt_opus_dtx          = cfg->dtx;
 	g_mdt_opus_loss       = expected_loss > 100 ? 100
 				 : (int32_t)expected_loss;

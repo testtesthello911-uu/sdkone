@@ -17,6 +17,9 @@ static char s_dev_out[128];
 
 /* The driver streams open on, and the device names they ask it for. */
 const char *mdt_audio_driver(void)  { return s_driver; }
+/* v14: the platform driver device.c picked at init ("aaudio" when it
+ * registered, else "sles_vc", else "null") — the "auto" target. */
+const char *mdt_audio_platform(void) { return s_platform; }
 const char *mdt_audio_dev(bool input)
 {
 	const char *dev = input ? s_dev_in : s_dev_out;
@@ -71,18 +74,26 @@ int mdt_audio_drivers_init(void)
 			  "device\n");
 	}
 #elif defined(MEDUT_AUDIO_OPENSLES)
-	/* Android: Medut's OpenSL ES driver, recording with the
+	/* Android: try AAudio first (v14) — the low-latency MMAP path
+	 * with the VOICE_COMMUNICATION input preset.  It dlsym-loads
+	 * libaaudio.so, so Android < 26 (no libaaudio) and any device
+	 * that refuses the stream fall through to sles_vc.  sles_vc is
+	 * Medut's OpenSL ES driver, recording with the
 	 * VOICE_COMMUNICATION preset so the HAL's AEC/NS/AGC run.  Assumed on
 	 * until the first recorder reports whether the preset took
 	 * (bsdk_platform_voice_path_report), so nothing of ours stacks on it
 	 * in the meantime. */
-	if (bsdk_sles_vc_init() == 0) {
+	if (bsdk_aaudio_init() == 0) {
+		platform = "aaudio";
+		bsdk_platform_aec_set(true);
+	}
+	else if (bsdk_sles_vc_init() == 0) {
 		platform = "sles_vc";
 		bsdk_platform_aec_set(true);
 	}
 	else {
-		MDT_WARN("Medut: sles_vc failed to initialise; calls use "
-			  "the silent device\n");
+		MDT_WARN("Medut: aaudio and sles_vc failed to initialise; "
+			 "calls use the silent device\n");
 	}
 #endif
 

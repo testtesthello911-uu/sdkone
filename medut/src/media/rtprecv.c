@@ -971,6 +971,10 @@ int mdt_rtprecv_alloc(struct mdt_rtp_receiver **rxp,
 		err = mdt_jbuf_set_type(rx->jbuf, cfg->audio.jbtype);
 		if (err)
 			goto out;
+
+		/* v14 (B-05 A3): initial depth, applied when the rate is
+		 * known (mdt_jbuf_set_srate). */
+		mdt_jbuf_set_init(rx->jbuf, cfg->audio.jbuf_init_ms);
 	}
 
 	/* Video has no audio-style jitter buffer (rx->jbuf stays NULL):

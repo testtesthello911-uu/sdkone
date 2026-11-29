@@ -94,6 +94,7 @@ struct mdt_config_avt {
 	struct {
 		enum mdt_jbuf_type jbtype;
 		struct mdt_range   jbuf_del;   /* min/max delay [ms]      */
+		uint32_t            jbuf_init_ms; /* initial delay [ms], 0 = min */
 		uint32_t            jbuf_sz;    /* max size [packets]      */
 	} audio;
 	bool     rtp_stats;
@@ -340,6 +341,8 @@ int sdp_fingerprint_decode(const char *attr, struct pl *hash,
 /* media/jbuf.c */
 int mdt_jbuf_alloc(struct mdt_jbuf **jbp, uint32_t mind, uint32_t maxd, uint32_t maxsz);
 void mdt_jbuf_set_srate(struct mdt_jbuf *jb, uint32_t srate);
+/* v14 (B-05 A3): initial JB depth in ms (0 = the minimum depth). */
+void mdt_jbuf_set_init(struct mdt_jbuf *jb, uint32_t init_ms);
 int mdt_jbuf_set_id(struct mdt_jbuf *jb, const char *id);
 int mdt_jbuf_set_type(struct mdt_jbuf *jb, enum mdt_jbuf_type jbtype);
 int mdt_jbuf_put(struct mdt_jbuf *jb, const struct rtp_header *hdr, void *mem);

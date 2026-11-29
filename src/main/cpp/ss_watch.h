@@ -5,13 +5,16 @@
  * gone BEFORE the 60 s rtp_timeout backstop fires. Three detectors
  * (v6.4 spec):
  *   (a) SIP trace: a BYE/CANCEL for our call closes it 300 ms later
- *       if the core has not closed it already; a 481/408/404/410
- *       to an in-dialog INVITE/UPDATE closes it at once.
+ *       if the core has not closed it already; a 481/404/410
+ *       to an in-dialog INVITE/UPDATE closes it at once.  A 408
+ *       (request timeout — one lost packet, not a dead peer) retries
+ *       once: only the second consecutive 408 closes the call (v14).
  *   (b) Session refresh: in-dialog re-INVITE every refresh_ms
- *       (default 20 s); no answer within ack_ms (default 9 s) means
- *       the peer is gone.
+ *       (default 300 s); no answer within ack_ms (default 15 s) means
+ *       the peer is gone.  A failed refresh transaction retries once
+ *       before the verdict (v14), same as a 408.
  *   (c) Silence probe: the received-RTP-packet counter frozen for
- *       quiet_ms (default 3.5 s) triggers an immediate refresh (a
+ *       quiet_ms (default 8 s) triggers an immediate refresh (a
  *       muted-but-alive peer answers and the call stays).
  * On peer-gone the watcher emits SS_WATCH_EV_PEER_GONE (with a reason),
  * then hangs the call up itself; if the call is still up 1.5 s later
@@ -37,17 +40,20 @@
 #define SS_WATCH_EV_STATS     2
 #define SS_WATCH_EV_CLOSED    3
 
-/* Validated ranges (v6.4 setHangupWatch API). */
+/* Validated ranges (v6.4 setHangupWatch API).  v14: the refresh default
+ * is 300 s (was 20 s — a re-INVITE every 20 s is 180/hour of churn on a
+ * call that may run for hours, and each one is a chance for a
+ * middlebox to eat the answer); quiet-probe 8 s, ack 15 s. */
 #define SS_WATCH_REFRESH_MIN_MS 5000
-#define SS_WATCH_REFRESH_MAX_MS 120000
+#define SS_WATCH_REFRESH_MAX_MS 300000
 #define SS_WATCH_QUIET_MIN_MS   1500
 #define SS_WATCH_QUIET_MAX_MS   30000
 #define SS_WATCH_ACK_MIN_MS     3000
 #define SS_WATCH_ACK_MAX_MS     30000
 
-#define SS_WATCH_REFRESH_DEF_MS 20000
-#define SS_WATCH_QUIET_DEF_MS   3500
-#define SS_WATCH_ACK_DEF_MS     9000
+#define SS_WATCH_REFRESH_DEF_MS 300000
+#define SS_WATCH_QUIET_DEF_MS   8000
+#define SS_WATCH_ACK_DEF_MS     15000
 
 /* 6 s after a network change: no verdicts. */
 #define SS_WATCH_NET_GRACE_MS   6000
@@ -93,7 +99,7 @@ struct ss_watch_ops {
 
 struct ss_watch;
 
-/* 0 = valid, -1 = out of range (refresh 5000-120000, quiet 1500-30000,
+/* 0 = valid, -1 = out of range (refresh 5000-300000, quiet 1500-30000,
  * ack 3000-30000). enabled is 0/1. */
 int ss_watch_config_validate(const struct ss_watch_config *cfg);
 /* Set the global config. Returns 0 on success, -1 on invalid config

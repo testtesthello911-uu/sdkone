@@ -985,6 +985,12 @@ typedef struct {
 	uint32_t jitter_buffer_min_ms; /* JB min depth; 0 = 40 ms (fixed: 100 ms,
 	                                  the depth a fixed buffer holds) */
 	uint32_t jitter_buffer_max_ms; /* JB max depth; 0 = 400 ms (fixed: 200 ms) */
+	/* v14 (B-05 A3): JB initial depth; 0 = min depth.  A deeper start
+	 * (e.g. 100 ms) survives the first burst before the adaptive
+	 * histogram has learned the link, at the cost of 60 ms more
+	 * mouth-to-ear delay until it shrinks back.  Clamped to
+	 * [min_ms, max_ms] at allocation. */
+	uint32_t jitter_buffer_init_ms;
 
 	/* ── Registration ─────────────────────────────────────────────── */
 	uint32_t  reg_expires;           /* seconds; default 3600 */
@@ -1064,9 +1070,16 @@ typedef struct {
 	uint32_t  sip_timer_f_ms;
 
 	/* ── Session timers (RFC 4028) ───────────────────────────────── */
-	bool      session_timer_enabled; /* default true */
-	uint32_t  session_expires_s;     /* default 1800 */
-	uint32_t  session_min_se_s;      /* default 90 */
+	/* RESERVED — no Session-Expires is ever sent.  v14 audit (SoftDial
+	 * v5.19): neither medut nor the vendored libre sipsess implements
+	 * an RFC 4028 refresher — these fields have no consumer anywhere in
+	 * the tree, so there is no 1800 s refresh, no failed-refresh
+	 * termination, and no 50-hour call risk from them.  Kept for ABI
+	 * compatibility; do not invent a refresher here — it would only add
+	 * a new way for a long call to die. */
+	bool      session_timer_enabled; /* default true (reserved) */
+	uint32_t  session_expires_s;     /* default 1800 (reserved) */
+	uint32_t  session_min_se_s;      /* default 90 (reserved) */
 
 	/* ── Quality / observability ─────────────────────────────────── */
 	/**
@@ -1127,7 +1140,10 @@ typedef struct {
 	bool      net_reinvite_calls;
 
 	/** Hang up a call whose media could not be migrated instead of
-	 *  leaving it up with (probably) dead audio.  Default false. */
+	 *  leaving it up with (probably) dead audio.  Default false.
+	 *  v14: FORCED false at medut_init and in the setters — a failed
+	 *  migration never hangs up a call.  Setting this true is ignored
+	 *  (with a log line). */
 	bool      net_hangup_on_migration_failure;
 
 	/** How long to wait for RTP on the new path before declaring the
@@ -1294,8 +1310,9 @@ typedef struct {
 
 	/**
 	 * Minimum Opus FEC redundancy, percent, once FEC is active.
-	 * 0 (default) = no floor: the automatic level follows the loss
-	 * alone (5/10/15/20/25, see above).
+	 * 12 (default, v14) = the floor: the automatic level follows the
+	 * loss alone (5/10/15/20/25, see above) but never drops below 12
+	 * while FEC is on.  0 = no floor.
 	 *
 	 * A floor never turns FEC on by itself — on a clean link, where
 	 * FEC is off, the level stays 0 and the link pays nothing — and it
@@ -2121,6 +2138,20 @@ MEDUT_EXPORT int medut_account_set_100rel(medut_account_handle_t account,
 MEDUT_EXPORT int medut_audio_use_external(bool enable);
 
 /**
+ * Select the audio driver for calls established after this call:
+ * "auto" (the platform driver device.c picked at init — "aaudio" when
+ * it registered, else "sles_vc"), "aaudio" (AAudio, Android 26+;
+ * falls back to OpenSL ES when the stream refuses), or "opensles"
+ * (the OpenSL ES driver).  Returns 0, or ENOENT when the named driver
+ * is not registered on this build (e.g. "aaudio" on Android < 26 or on
+ * a desktop build).  Existing calls keep their driver.
+ */
+MEDUT_EXPORT int medut_audio_set_driver(const char *name);
+
+/** The driver in use now ("aaudio", "sles_vc", "external" or "null"). */
+MEDUT_EXPORT const char *medut_audio_get_driver(void);
+
+/**
  * Give the stack captured microphone audio.  This is what the far end hears.
  *
  * [pcm] is S16LE interleaved, [nsamp] total samples (frames x channels), at the
@@ -2316,12 +2347,44 @@ MEDUT_EXPORT int medut_call_set_dscp_rtp(medut_call_handle_t call,
                                               uint8_t dscp);
 
 /**
+ * Store a per-call codec list, "name[/srate[/ch]],..." in offer order —
+ * e.g. "opus/48000/1" for Opus-only, "PCMA/8000/1,PCMU/8000/1" for
+ * G.711-only.  NULL or "" clears it.  The list is consulted at the next
+ * media build (a re-INVITE that rebuilds media): the initial offer is
+ * built before the app holds the call handle, so a per-call list cannot
+ * change the first offer — use medut_set_codec_lock() for that.
+ * Returns 0, or an errno.
+ */
+MEDUT_EXPORT int medut_call_set_codec_list(medut_call_handle_t call,
+					      const char *codecs);
+
+/**
+ * Lock the codec list for every call whose own list is empty:
+ * medut_set_codec_lock("PCMA/8000/1,PCMU/8000/1") before the invite
+ * makes the offer G.711-only; clear it with NULL or "" after.  The
+ * lock also decides incoming calls' answers (their streams are
+ * allocated before the app's incoming event).  A list that resolves
+ * to no registered codec is ignored with a warning and the account
+ * list is used instead.  Returns 0, or an errno.
+ */
+MEDUT_EXPORT int medut_set_codec_lock(const char *codecs);
+
+/**
  * Update jitter buffer bounds.  Takes effect on calls established after
  * this call — existing streams keep their current adaptive depth.
  * Pass 0 for either bound to restore its default (see jitter_buffer_min_ms
  * and jitter_buffer_max_ms).  Keeps the current jbuf_type.
  */
 MEDUT_EXPORT void medut_set_jitter_buffer(uint32_t min_ms, uint32_t max_ms);
+
+/**
+ * Set the jitter buffer's initial depth in ms (v14, B-05 A3).  Takes
+ * effect on calls established after this call.  0 restores the default
+ * (the minimum depth).  Clamped to [min_ms, max_ms] at allocation.
+ * A deeper start survives the first burst before the adaptive histogram
+ * has learned the link.
+ */
+MEDUT_EXPORT void medut_set_jitter_buffer_init_ms(uint32_t init_ms);
 
 /** Set jitter buffer type (adaptive or fixed). Takes effect on new calls. */
 MEDUT_EXPORT void medut_set_jitter_buffer_type(medut_jbuf_type_t type);
@@ -2378,6 +2441,28 @@ MEDUT_EXPORT void medut_set_adaptive_bitrate(bool enabled,
  * unaffected until FEC activates on it.
  */
 MEDUT_EXPORT void medut_set_opus_fec_min_pct(uint32_t pct);
+
+/**
+ * In-engine transcode (v14) — G.711 <-> 48 kHz PCM, the internal Opus-domain
+ * bridge.  The wire codec never changes: a G.711 leg is decoded to 8 kHz PCM
+ * and upsampled to 48 kHz (and back for playout) so it can feed the 48 kHz
+ * processing chain.  One object is one direction-pair of one call — the
+ * resampler keeps streaming FIR state, so objects are never shared across
+ * calls.  Frames must be whole 10 ms chunks (80 G.711 bytes <-> 480 PCM
+ * samples).  Returns 0, or an errno (EINVAL on a wrong length, ENOMEM when
+ * the output buffer is too small).
+ */
+struct medut_transcode;
+MEDUT_EXPORT int medut_transcode_create(struct medut_transcode **tpp);
+MEDUT_EXPORT void medut_transcode_destroy(struct medut_transcode *t);
+MEDUT_EXPORT int medut_transcode_g711_to_pcm48(struct medut_transcode *t,
+					       int16_t *pcm48, size_t *pcm48c,
+					       const uint8_t *g711, size_t g711c,
+					       int alaw);
+MEDUT_EXPORT int medut_transcode_pcm48_to_g711(struct medut_transcode *t,
+					       uint8_t *g711, size_t *g711c,
+					       const int16_t *pcm48, size_t pcm48c,
+					       int alaw);
 
 /**
  * Send a keepalive/reachability probe (SIP OPTIONS) for one account now.
@@ -2538,6 +2623,23 @@ MEDUT_EXPORT void medut_set_ice_enabled(bool enabled);
  * from the next registration attempt, not the one in flight.
  */
 MEDUT_EXPORT void medut_set_dns_srv_failover(bool enabled);
+
+/**
+ * Pin the DNS nameservers the resolver uses for SRV/NAPTR (v14).
+ * [csv] is "ip[:port],..." — e.g. "8.8.8.8,1.1.1.1" — the resolvers the
+ * app read from ConnectivityManager.getLinkProperties().  The pin stops
+ * network-change refreshes from overwriting them, and the app's values
+ * are the only servers ever used: there is no hardcoded fallback.  NULL
+ * or "" clears the pin and refreshes from the system source.  Returns 0,
+ * or an errno (EINVAL on an unparsable address).
+ */
+MEDUT_EXPORT int medut_dns_set_nameservers(const char *csv);
+
+/** The pinned nameserver CSV, or "" when nothing is pinned. */
+MEDUT_EXPORT int medut_dns_get_nameservers(char *buf, size_t sz);
+
+/** Re-read nameservers from the system source.  A no-op while pinned. */
+MEDUT_EXPORT void medut_dns_refresh(void);
 
 /**
  * Tell the SDK that the underlying network may have changed.

@@ -58,6 +58,14 @@ void mdt_jbuf_configure(medut_jbuf_type_t type, uint32_t min_ms,
 	s_cfg.avt.audio.jbuf_sz      = JB_MAX_PACKETS;
 }
 
+/* v14 (B-05 A3): initial JB depth for streams opened from now on.
+ * 0 restores the default (the minimum depth).  Clamped to the
+ * configured [min, max] at allocation, in rtprecv.c. */
+void mdt_jbuf_configure_init(uint32_t init_ms)
+{
+	s_cfg.avt.audio.jbuf_init_ms = init_ms;
+}
+
 void mdt_config_init(const medut_config_t *cfg)
 {
 	memset(&s_cfg, 0, sizeof(s_cfg));
@@ -91,6 +99,7 @@ void mdt_config_init(const medut_config_t *cfg)
 	 * later than that on a jittery link instead of growing. */
 	mdt_jbuf_configure(cfg->jbuf_type, cfg->jitter_buffer_min_ms,
 			    cfg->jitter_buffer_max_ms);
+	mdt_jbuf_configure_init(cfg->jitter_buffer_init_ms);
 
 	s_rtp_ports.min = (uint16_t)s_cfg.avt.rtp_ports.min;
 	s_rtp_ports.max = (uint16_t)s_cfg.avt.rtp_ports.max;

@@ -538,6 +538,11 @@ void bsdk_audio_external_sync(void);
  * playback stream.  Registered as mdt_ausrc/mdt_auplay "sles_vc". */
 int  bsdk_sles_vc_init(void);
 void bsdk_sles_vc_close(void);
+/* platform/android/audio_aaudio.c — AAudio driver (v14), same voice
+ * tuning on the low-latency path; dlsym-loads libaaudio.so (API 26+),
+ * so it is safe at minSdk 24.  Registered as "aaudio". */
+int  bsdk_aaudio_init(void);
+void bsdk_aaudio_close(void);
 #endif
 
 /* ── platform/<os>/audio_*.c ───────────────────────────────────────────── */
@@ -781,6 +786,10 @@ void bsdk_post_quality_alert(struct medut_call *lc,
 
 /* Reset per-call adaptation state; call when the call reaches established. */
 void bsdk_adapt_call_start(struct medut_call *lc);
+/* One rung of the adaptive bitrate ladder (v14, adapt.c): down from cur
+ * (or the 20000 floor), up toward the 64000 ceiling.  Exposed only so
+ * the host unit test can exercise it. */
+uint32_t bsdk_adapt_ladder_step(uint32_t cur, bool down);
 /* Is a media-encryption handshake still in flight on this call?
  *
  * True only for a call configured for DTLS-SRTP that has at least one stream

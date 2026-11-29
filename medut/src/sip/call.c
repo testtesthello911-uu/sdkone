@@ -47,6 +47,10 @@ struct mdt_call {
 	char *diverter_uri;       /**< Diverter SIP Address                 */
 	char *id;                 /**< Cached session call-id               */
 	char *replaces;           /**< Replaces parameter                   */
+	char *codecs;             /**< v14: per-call codec list CSV
+					 * ("opus/48000/1,PCMA/8000/1"),
+					 * NULL = no per-call list — the global
+					 * lock, then the UA list, decides */
 	struct tmr tmr_inv;       /**< Timer for incoming calls             */
 	struct tmr tmr_dtmf;      /**< Timer for incoming DTMF events       */
 	struct tmr tmr_reinv;     /**< Timer for outgoing re-INVITES        */
@@ -374,6 +378,7 @@ static void call_destructor(void *arg)
 	mem_deref(call->peer_uri);
 	mem_deref(call->peer_name);
 	mem_deref(call->replaces);
+	mem_deref(call->codecs);
 	mem_deref(call->diverter_uri);
 	mem_deref(call->audio);
 	mem_deref(call->video);   /* SoftStudio */
@@ -661,6 +666,43 @@ static void call_check_autoanswer(struct mdt_call *call,
 }
 
 
+/* ── v14 codec list / lock ─────────────────────────────────────────────── */
+
+/* Global codec lock: when set, every call whose own list is empty offers
+ * only these codecs.  The G.711-only dial is lock-before-invite,
+ * clear-after.  Re thread only (the setters dispatch there), so no
+ * locking. */
+static char *s_codec_lock = NULL;
+
+int mdt_codec_lock_set(const char *codecs)
+{
+	s_codec_lock = mem_deref(s_codec_lock);
+	if (!codecs || !codecs[0])
+		return 0;
+	return str_dup(&s_codec_lock, codecs);
+}
+
+const char *mdt_codec_lock_get(void)
+{
+	return s_codec_lock;
+}
+
+/* Store a per-call codec list ("opus/48000/1,PCMA/8000/1").  NULL or ""
+ * clears it.  Only affects the next media build (re-INVITE that rebuilds
+ * media) — the initial offer is built before the app holds the handle;
+ * see the timing contract in mdt_call_streams_alloc. */
+int mdt_call_set_codec_list(struct mdt_call *call, const char *codecs)
+{
+	if (!call)
+		return EINVAL;
+
+	call->codecs = mem_deref(call->codecs);
+	if (!codecs || !codecs[0])
+		return 0;
+	return str_dup(&call->codecs, codecs);
+}
+
+
 int mdt_call_streams_alloc(struct mdt_call *call)
 {
 	if (!call)
@@ -670,6 +712,39 @@ int mdt_call_streams_alloc(struct mdt_call *call)
 	struct mdt_stream_param strm_prm;
 	struct le *le;
 	int err;
+
+	/* v14: the effective codec list.  Per-call list first, then the
+	 * global lock, then the UA/account list -- the first CSV that
+	 * resolves to at least one registered codec wins.  A CSV that
+	 * resolves to nothing falls back with a warning: offering zero
+	 * codecs is a broken call, not a configuration.  The list nodes
+	 * are stack storage: mdt_audio_alloc only iterates the list while
+	 * building the SDP media, it keeps no reference to it.
+	 *
+	 * Timing contract (read before calling medut_call_set_codec_list):
+	 * the outgoing offer is built inside send_invite, before
+	 * medut_call_invite returns the handle -- so a per-call list can
+	 * only affect an outgoing call if it is set on the call the
+	 * invite is built for, i.e. through the lock, or on a re-INVITE
+	 * that rebuilds media.  The lock is the G.711-only-dial path:
+	 * medut_set_codec_lock("PCMA/8000/1,PCMU/8000/1") before the
+	 * invite, clear it after.  Incoming calls allocate their streams
+	 * in mdt_call_sess_accept, before the app's incoming event -- the
+	 * lock (or the account list) decides their answer. */
+	const struct list *aucodecl = mdt_ua_aucodecl(ua);
+	struct list effl;
+	struct le eff_le[16];
+	const char *csv = call->codecs ? call->codecs : mdt_codec_lock_get();
+
+	if (csv && csv[0]) {
+		list_init(&effl);
+		if (mdt_codecs_build(&effl, eff_le,
+				      RE_ARRAY_SIZE(eff_le), csv) > 0)
+			aucodecl = &effl;
+		else
+			MDT_WARN("call: codec list '%s' resolved to "
+				 "nothing -- using the account list\n", csv);
+	}
 
 	memset(&strm_prm, 0, sizeof(strm_prm));
 	strm_prm.use_rtp  = call->use_rtp;
@@ -681,7 +756,7 @@ int mdt_call_streams_alloc(struct mdt_call *call)
 	err = mdt_audio_alloc(&call->audio, &call->streaml, &strm_prm,
 			  call->cfg, call->sdp,
 			  ua->mnat, call->mnats, ua->mencp, call->mencs,
-			  ua->ptime, mdt_ua_aucodecl(ua),
+			  ua->ptime, aucodecl,
 			  !call->got_offer,
 			  audio_event_handler, NULL,
 			  audio_error_handler, call);

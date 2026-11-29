@@ -83,7 +83,7 @@ object SoftStudio {
             ),
         )
         SdkOneAndroid.start(context, cfg)
-        if (f["watcher"] == true) setHangupWatch(true, 20000, 3500, 9000)
+        if (f["watcher"] == true) setHangupWatch(true, 300000, 8000, 15000)
     }
 
     /** Stop the engine: ends every call, unregisters, frees the
@@ -108,10 +108,11 @@ object SoftStudio {
     @JvmStatic
     external fun setListener(listener: SoftStudioListener?)
 
-    /** Hangup watcher: on/off + timings in ms.  Refresh 5000–120000,
+    /** Hangup watcher: on/off + timings in ms.  Refresh 5000–300000,
      *  quiet 1500–30000, ack 3000–30000; out-of-range values are
      *  rejected (returns false, old config kept).  Applies to the
-     *  NEXT call, never mid-call. */
+     *  NEXT call, never mid-call.  v14 defaults: refresh 300 s,
+     *  quiet-probe 8 s, ack 15 s. */
     @JvmStatic
     external fun setHangupWatch(
         on: Boolean,

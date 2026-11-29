@@ -1,6 +1,6 @@
 /**
  * @file ss_rnnoise.c  SoftStudio: RNNoise noise suppression as a Medut
- * audio filter (mdt_aufilt, encode path only).
+ * audio filter (mdt_aufilt, encode AND decode path — v14).
  *
  * Adapted from the BareSip v6.4 `ainoise` filter (BareSip v3 donor,
  * BSD-3-Clause): RNNoise works on 10 ms frames at 48 kHz mono
@@ -10,7 +10,16 @@
  * Other rates, channel counts or non-10 ms-multiple sizes pass
  * through untouched.  The filter is registered FIRST on TX in
  * bsdk_audio_processing_init() (processing.c), so it denoises the raw
- * mic signal before mic-gain / WebRTC NS / AGC / AEC.
+ * mic signal before mic-gain / WebRTC NS / AGC / AEC; on RX it runs
+ * last (decode filters run in reverse registration order), so it
+ * denoises the decoded frame before spk_gain and the player.
+ *
+ * v14: the decode path.  The peer's background noise used to reach the
+ * speaker untouched — the encode denoiser only ever cleaned our own
+ * mic.  Encode and decode each keep their own DenoiseState and their
+ * own resamplers (the RNN is stateful and the two directions are
+ * independent streams); the frame code is shared (rnnoise_run).
+ * The same runtime toggle gates both directions.
  *
  * RNNoise takes float samples in INT16 scale (the demo passes short
  * values straight through as floats — NOT [-1, 1]).  Dividing by 32768
@@ -42,8 +51,10 @@
 #ifdef SOFTSTUDIO_RNNOISE
 #include <rnnoise.h>
 
-struct ss_rnnoise_enc {
-	struct mdt_aufilt_enc_st af;  /* base class */
+/* One direction's RNN state.  Encode and decode each own one (v14):
+ * the RNN is stateful and the two directions are independent streams,
+ * so they must never share a DenoiseState or a resampler. */
+struct rnnoise_path {
 	DenoiseState *st;
 	/* v5.18: persistent resamplers for the 8/16 kHz path.  The FIR
 	 * state is streaming state — it must survive across frames of one
@@ -57,13 +68,42 @@ struct ss_rnnoise_enc {
 };
 
 
+struct ss_rnnoise_enc {
+	struct mdt_aufilt_enc_st af;  /* base class */
+	struct rnnoise_path path;
+};
+
+
+struct ss_rnnoise_dec {
+	struct mdt_aufilt_dec_st af;  /* base class */
+	struct rnnoise_path path;
+};
+
+
+static void path_dtor(struct rnnoise_path *p)
+{
+	if (p->st) {
+		rnnoise_destroy(p->st);
+		p->st = NULL;
+	}
+}
+
+
 static void enc_destructor(void *arg)
 {
 	struct ss_rnnoise_enc *st = arg;
 
 	list_unlink(&st->af.le);
-	if (st->st)
-		rnnoise_destroy(st->st);
+	path_dtor(&st->path);
+}
+
+
+static void dec_destructor(void *arg)
+{
+	struct ss_rnnoise_dec *st = arg;
+
+	list_unlink(&st->af.le);
+	path_dtor(&st->path);
 }
 
 
@@ -92,8 +132,8 @@ static int encode_update(struct mdt_aufilt_enc_st **stp, void **ctx,
 	if (!st)
 		return ENOMEM;
 
-	st->st = rnnoise_create(NULL);
-	if (!st->st) {
+	st->path.st = rnnoise_create(NULL);
+	if (!st->path.st) {
 		mem_deref(st);
 		return ENOMEM;
 	}
@@ -104,14 +144,50 @@ static int encode_update(struct mdt_aufilt_enc_st **stp, void **ctx,
 }
 
 
-static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
+static int decode_update(struct mdt_aufilt_dec_st **stp, void **ctx,
+			 const struct mdt_aufilt *af,
+			 struct mdt_aufilt_prm *prm,
+			 const struct mdt_audio *au)
 {
-	struct ss_rnnoise_enc *enc = (struct ss_rnnoise_enc *)st;
+	struct ss_rnnoise_dec *st;
+	(void)ctx;
+	(void)af;
+	(void)au;
+
+	if (!stp || !prm)
+		return EINVAL;
+
+	if (prm->fmt != AUFMT_S16LE) {
+		MDT_WARN("rnnoise: format not supported (%s)\n",
+			 aufmt_name(prm->fmt));
+		return ENOTSUP;
+	}
+
+	st = mem_zalloc(sizeof(*st), dec_destructor);
+	if (!st)
+		return ENOMEM;
+
+	st->path.st = rnnoise_create(NULL);
+	if (!st->path.st) {
+		mem_deref(st);
+		return ENOMEM;
+	}
+
+	*stp = (struct mdt_aufilt_dec_st *)st;
+
+	return 0;
+}
+
+
+/* Shared frame runner (v14): one direction's path, either the encoder's
+ * or the decoder's.  The toggle/state rules are the same both ways. */
+static int rnnoise_run(struct rnnoise_path *p, struct auframe *af)
+{
 	float in[480], out[480];
 	int16_t *sampv;
 	size_t i;
 
-	if (!st || !af || !af->sampv || !af->sampc)
+	if (!p || !af || !af->sampv || !af->sampc)
 		return EINVAL;
 
 	/* Runtime toggle (medut_set_rnnoise): off is a bit-exact pass-through.
@@ -123,15 +199,15 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 	 * A frame already in flight keeps the state it started with; the next
 	 * frame sees the new setting. */
 	if (!bsdk_ap_rnnoise_on()) {
-		if (enc->st) {
-			rnnoise_destroy(enc->st);
-			enc->st = NULL;
+		if (p->st) {
+			rnnoise_destroy(p->st);
+			p->st = NULL;
 		}
 		return 0;
 	}
-	if (!enc->st) {
-		enc->st = rnnoise_create(NULL);
-		if (!enc->st)
+	if (!p->st) {
+		p->st = rnnoise_create(NULL);
+		if (!p->st)
 			return 0;  /* no state, no denoise — never fail the frame */
 	}
 
@@ -148,19 +224,19 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 		 * rather than being resampled with a made-up length. */
 		if (af->sampc % (af->srate / 100) != 0)
 			return 0;
-		if (!enc->resamp_ok || enc->resamp_rate != af->srate) {
-			auresamp_init(&enc->up);
-			auresamp_init(&enc->down);
-			if (auresamp_setup(&enc->up, af->srate, 1,
+		if (!p->resamp_ok || p->resamp_rate != af->srate) {
+			auresamp_init(&p->up);
+			auresamp_init(&p->down);
+			if (auresamp_setup(&p->up, af->srate, 1,
 					   48000, 1) != 0)
 				return 0;
-			if (auresamp_setup(&enc->down, 48000, 1,
+			if (auresamp_setup(&p->down, 48000, 1,
 					   af->srate, 1) != 0) {
-				enc->resamp_ok = false;
+				p->resamp_ok = false;
 				return 0;
 			}
-			enc->resamp_rate = af->srate;
-			enc->resamp_ok = true;
+			p->resamp_rate = af->srate;
+			p->resamp_ok = true;
 		}
 		{
 			size_t chunk = af->srate / 100; /* 80 @ 8k, 160 @ 16k */
@@ -169,18 +245,25 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 			size_t c, i;
 			for (c = 0; c < nchunks; c++) {
 				int16_t up[480];
-				int16_t dn[160];
+				/* v14: the downsample scratch must hold the
+				 * INPUT length (480), not the decimated
+				 * count — libre FIR-filters in place at the
+				 * input length first (resamp.c), so a
+				 * chunk-sized buffer returns ENOMEM and the
+				 * frame was silently skipped (v5.18 bug: no
+				 * 8/16 kHz frame was ever denoised). */
+				int16_t dn_full[480];
 				size_t upc = 480;
-				size_t dnc = chunk;
+				size_t dnc = 480;
 				float in[480], out[480];
-				if (auresamp(&enc->up, up, &upc,
+				if (auresamp(&p->up, up, &upc,
 					     sampv + c * chunk, chunk) != 0)
 					continue;
 				if (upc != 480)
 					continue;
 				for (i = 0; i < 480; i++)
 					in[i] = (float)up[i];
-				(void)rnnoise_process_frame(enc->st, out, in);
+				(void)rnnoise_process_frame(p->st, out, in);
 				for (i = 0; i < 480; i++) {
 					float v = out[i];
 					if (v > 32767.0f)
@@ -189,13 +272,13 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 						v = -32768.0f;
 					up[i] = (int16_t)v;
 				}
-				if (auresamp(&enc->down, dn, &dnc,
+				if (auresamp(&p->down, dn_full, &dnc,
 					     up, 480) != 0)
 					continue;
 				if (dnc != chunk)
 					continue;
 				for (i = 0; i < chunk; i++)
-					sampv[c * chunk + i] = dn[i];
+					sampv[c * chunk + i] = dn_full[i];
 			}
 		}
 		return 0;
@@ -205,7 +288,7 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 	for (i = 0; i < 480; i++)
 		in[i] = (float)sampv[i];
 
-	(void)rnnoise_process_frame(enc->st, out, in);
+	(void)rnnoise_process_frame(p->st, out, in);
 
 	for (i = 0; i < 480; i++) {
 		float v = out[i];
@@ -220,13 +303,29 @@ static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
 }
 
 
+static int encode_frame(struct mdt_aufilt_enc_st *st, struct auframe *af)
+{
+	if (!st)
+		return EINVAL;
+	return rnnoise_run(&((struct ss_rnnoise_enc *)st)->path, af);
+}
+
+
+static int decode_frame(struct mdt_aufilt_dec_st *st, struct auframe *af)
+{
+	if (!st)
+		return EINVAL;
+	return rnnoise_run(&((struct ss_rnnoise_dec *)st)->path, af);
+}
+
+
 struct mdt_aufilt ss_rnnoise_filter = {
 	.name    = "rnnoise",
 	.enabled = true,
 	.encupdh = encode_update,
 	.ench    = encode_frame,
-	.decupdh = NULL,
-	.dech    = NULL
+	.decupdh = decode_update,
+	.dech    = decode_frame
 };
 
 #endif /* SOFTSTUDIO_RNNOISE */

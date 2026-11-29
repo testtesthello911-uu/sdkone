@@ -32,6 +32,8 @@ struct ss_watch {
 	uint64_t last_refresh_ms;
 	uint64_t refresh_sent_ms;
 	int refresh_pending;
+	int refresh_fail_count;  /* v14: consecutive failed refreshes (408 /
+				  * sipsess-failed); peer-gone at 2 */
 	uint64_t bye_at_ms;
 	int bye_seen;
 	uint32_t refresh_count;
@@ -139,6 +141,7 @@ void ss_watch_start(struct ss_watch *w, uint64_t now_ms)
 	w->bye_seen = 0;
 	w->bye_at_ms = 0;
 	w->refresh_pending = 0;
+	w->refresh_fail_count = 0;
 	w->refresh_count = 0;
 	w->backup_at_ms = 0;
 	w->grace_until = 0;
@@ -217,8 +220,10 @@ void ss_watch_notify_remote_sdp(struct ss_watch *w, uint64_t now_ms)
 	pthread_mutex_lock(&w->lock);
 	/* A remote SDP answer acks our re-INVITE (or the peer's own
 	 * re-INVITE — clearing a pending refresh is still correct:
-	 * the peer is alive and answering). */
+	 * the peer is alive and answering).  A live answer also resets
+	 * the consecutive-failure count. */
 	w->refresh_pending = 0;
+	w->refresh_fail_count = 0;
 	pthread_mutex_unlock(&w->lock);
 }
 
@@ -238,6 +243,27 @@ void ss_watch_notify_bye(struct ss_watch *w, uint64_t now_ms)
 	pthread_mutex_unlock(&w->lock);
 }
 
+/* A refresh failed (408 or a failed re-INVITE transaction).  Returns
+ * true when this is the second consecutive failure (caller: peer
+ * gone); false on the first — clears the pending refresh and makes
+ * the next poll send a fresh one at once.  A 408 is one lost packet,
+ * not a dead peer, and a single failure must not end a call. */
+static bool refresh_failed(struct ss_watch *w, uint64_t now_ms)
+{
+	if (++w->refresh_fail_count < 2) {
+		w->refresh_pending = 0;
+		/* Due at once on the next poll: the poll tests
+		 * now - last_refresh >= refresh_ms, and unsigned
+		 * wraparound makes now - (now - refresh_ms) exactly
+		 * refresh_ms even when now < refresh_ms. */
+		w->last_refresh_ms = now_ms - w->cfg.refresh_ms;
+		return false;
+	}
+	w->refresh_fail_count = 0;
+	return true;
+}
+
+
 void ss_watch_notify_sip_failure(struct ss_watch *w, int scode,
 				 uint64_t now_ms)
 {
@@ -246,6 +272,12 @@ void ss_watch_notify_sip_failure(struct ss_watch *w, int scode,
 		return;
 	pthread_mutex_lock(&w->lock);
 	if (!w->active || w->closed || w->peer_gone) {
+		pthread_mutex_unlock(&w->lock);
+		return;
+	}
+	/* A 408 (request timeout) retries once; 481/404/410 mean the
+	 * dialog is gone and still close at once (v6.4 spec). */
+	if (scode == 408 && !refresh_failed(w, now_ms)) {
 		pthread_mutex_unlock(&w->lock);
 		return;
 	}
@@ -272,8 +304,13 @@ void ss_watch_notify_sipsess_failed(struct ss_watch *w, uint64_t now_ms)
 		return;
 	}
 	/* Only meaningful while a refresh is outstanding: the
-	 * re-INVITE transaction failed, so the peer did not answer. */
+	 * re-INVITE transaction failed, so the peer did not answer.
+	 * First failure retries once, like a 408 (v14). */
 	if (!w->refresh_pending) {
+		pthread_mutex_unlock(&w->lock);
+		return;
+	}
+	if (!refresh_failed(w, now_ms)) {
 		pthread_mutex_unlock(&w->lock);
 		return;
 	}

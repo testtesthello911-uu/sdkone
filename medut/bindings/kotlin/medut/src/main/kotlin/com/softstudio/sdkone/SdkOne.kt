@@ -61,6 +61,8 @@ object SdkOne {
 
     @JvmField val audio = SdkOneAudio()
     @JvmField val network = SdkOneNetwork()
+    /** DNS nameservers: [SdkOneDns]. */
+    @JvmField val dns = SdkOneDns()
     /** One-tap best-quality settings; see [SdkOneSettings]. */
     @JvmField val settings: SdkOneSettings = SdkOneSettings
 
@@ -130,6 +132,18 @@ object SdkOne {
             startedAtNanos = if (wasReattached) 0L else elapsedNanos()
             if (wasReattached) adoptLiveState()
         }
+    }
+
+    /**
+     * Lock the codec list for every call whose own list is empty (v14, C9):
+     * setCodecLock("PCMA/8000/1,PCMU/8000/1") before the invite makes the
+     * offer G.711-only; clear it with null after.  The lock also decides
+     * incoming calls' answers.  A list that resolves to no registered
+     * codec is ignored with a warning and the account list is used.
+     */
+    @JvmStatic
+    fun setCodecLock(codecs: String?) = gate.read(null, "medut_set_codec_lock") {
+        check(Native.setCodecLock(codecs), "medut_set_codec_lock")
     }
 
     /**

@@ -192,16 +192,25 @@ void medut_config_init(medut_config_t *cfg)
 	 * must set this to false — see the field docs. */
 	cfg->platform_audio_activate = true;
 	cfg->opus.complexity       = -1;
-	/* Where Opus speech quality levels off: PESQ-WB 4.53, against 4.56 at
-	 * the 50-99 kbps it picks by itself.  Also the adaptive ceiling
-	 * (adapt_max_bitrate), so a call starts where it can return to, and a
-	 * sudden bandwidth drop costs less before the first RTCP report. */
-	cfg->opus.bitrate          = 32000;
+	/* v14: Opus 64k default (was 32k).  Where Opus speech quality levels
+	 * off: PESQ-WB 4.53, against 4.56 at the 50-99 kbps it picks by
+	 * itself.  Also the adaptive ceiling (adapt_max_bitrate), so a call
+	 * starts where it can return to, and a sudden bandwidth drop costs
+	 * less before the first RTCP report.  R1 ("64k audio" v6.4) ran
+	 * opus_bitrate 64000; the app tier (Pz3k opusTarget) caps at 64k
+	 * Wi-Fi / 48k mobile, so the engine default must not sit below it. */
+	cfg->opus.bitrate          = 64000;
 	/* Ask the peer for in-band FEC.  Our own redundancy then follows the
 	 * loss it reports (adapt.c) while opus_expected_loss_pct stays 0. */
 	cfg->opus.fec              = true;
-	/* opus_fec_min_pct and opus_expected_loss_pct default to 0 from
-	 * memset: no floor, and FEC switched with the link. */
+	/* v14 (C7): FEC floor 12% by default (was 0 = no floor), clamped
+	 * to 25% at medut_init and in the runtime setter.  A floor never
+	 * turns FEC on by itself — on a clean link the level stays 0 — it
+	 * only lifts the level while FEC is already active, so a lossy
+	 * link never drops to a token redundancy that repairs nothing. */
+	cfg->opus_fec_min_pct       = 12;
+	/* opus_expected_loss_pct defaults to 0 from memset: FEC switched
+	 * with the link. */
 	/* mic_gain_db and speaker_gain_db default to 0.0f (unity) from memset */
 
 	/* Degraded-link handling.  Stats polling is on by default because
@@ -221,8 +230,14 @@ void medut_config_init(medut_config_t *cfg)
 	cfg->dns_srv_failover      = true;
 	cfg->rnnoise               = true;
 	cfg->adaptive_bitrate      = true;
-	cfg->adapt_min_bitrate     = 12000;
-	cfg->adapt_max_bitrate     = 32000;
+	/* v14: the adaptation floor is 20000 (was 12000).  At 12k the
+	 * in-band FEC cannot be coded at all (adapt.c: BSDK_FEC_MIN_BR),
+	 * so backing off for loss switched off the one thing that repairs
+	 * it; 20k is the lowest rate libopus still codes FEC at.  The
+	 * ceiling follows the Opus default: 64000 (was 32000), so the
+	 * ladder can return to the negotiated rate. */
+	cfg->adapt_min_bitrate     = 20000;
+	cfg->adapt_max_bitrate     = 64000;
 	cfg->adapt_loss_down_pct   = 5.0f;
 	cfg->adapt_loss_up_pct     = 1.0f;
 	cfg->adapt_recover_ticks   = 5;
@@ -297,6 +312,19 @@ int medut_init(const medut_config_t *cfg)
 	 * same 25%.  (The runtime setter clamps the same way.) */
 	if (g_bsdk.cfg.opus_fec_min_pct > 25u)
 		g_bsdk.cfg.opus_fec_min_pct = 25u;
+
+	/* v14: a failed network migration must never hang up a call.
+	 * net_hangup_on_migration_failure is forced false here, in the JNI
+	 * config conversion, and in medut_network_set_handover_policy():
+	 * a call that survives on a degraded path is worth more than a
+	 * clean teardown, and the re-INVITE retry (net_max_attempts) is the
+	 * recovery.  A caller that explicitly asks for hangup-on-failure
+	 * gets a log line and silence instead of a hangup. */
+	if (g_bsdk.cfg.net_hangup_on_migration_failure) {
+		MDT_INFO("Medut: net_hangup_on_migration_failure forced off "
+			 "(v14: migration failure never hangs up)\n");
+		g_bsdk.cfg.net_hangup_on_migration_failure = false;
+	}
 
 	list_init(&g_bsdk.ev_queue);
 	list_init(&g_bsdk.accounts);
@@ -510,6 +538,53 @@ static void set_dns_srv_failover_fn(void *arg)
 void medut_set_dns_srv_failover(bool enabled)
 {
 	bsdk_dispatch_sync(set_dns_srv_failover_fn, &enabled);
+}
+
+/* ── v14 nameserver pinning ──────────────────────────────────────────────── */
+
+typedef struct {
+	const char *csv;
+	int         result;
+} dns_ns_ctx_t;
+
+static void refresh_dns_fn(void *arg)
+{
+	(void)arg;
+	mdt_net_dns_refresh();
+}
+
+static void set_dns_nameservers_fn(void *arg)
+{
+	dns_ns_ctx_t *ctx = arg;
+	ctx->result = mdt_net_dns_set_servers(ctx->csv);
+}
+
+int medut_dns_set_nameservers(const char *csv)
+{
+	dns_ns_ctx_t ctx = { .csv = csv, .result = 0 };
+	int err = bsdk_dispatch_sync(set_dns_nameservers_fn, &ctx);
+	return err ? err : ctx.result;
+}
+
+int medut_dns_get_nameservers(char *buf, size_t sz)
+{
+	const char *csv = mdt_net_dns_get_servers();
+	size_t len;
+
+	if (!buf || sz == 0)
+		return EINVAL;
+
+	len = str_len(csv);
+	if (len >= sz)
+		return ENOMEM;
+
+	str_ncpy(buf, csv, sz);
+	return 0;
+}
+
+void medut_dns_refresh(void)
+{
+	bsdk_dispatch_sync(refresh_dns_fn, NULL);
 }
 
 /* ── medut_is_initialized ──────────────────────────────────────────────── */

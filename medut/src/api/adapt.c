@@ -22,7 +22,8 @@
  *
  *   2. Adaptive bitrate.  Read the loss the *peer* reports in its RTCP
  *      receiver report and walk the encoder's bitrate down when it climbs,
- *      back up when it clears.  Halve on the way down, +25% on the way up,
+ *      back up when it clears.  One ladder rung per stats tick
+ *      (20k/24k/32k/48k/64k — v14; v13 halved and +25%'d, which pumped),
  *      with a dead band between the two thresholds so a link hovering near
  *      one of them does not oscillate, and a run of clean ticks required
  *      before any increase, because recovering too eagerly is what turns a
@@ -47,8 +48,9 @@
  * in the audio.
  *
  * Fixed-rate codecs (G.711) have no encoder-update handler and are left
- * alone; there is no bitrate to vary, and no concealment either: the stack
- * has no G.711 packet-loss concealment.
+ * alone; there is no bitrate to vary.  Their concealment is the per-codec
+ * PLC (v5.18: g711_plc repeats the last good frame; Opus uses
+ * opus_decode_pkloss + in-band FEC).
  *
  * All functions here run on the re_main thread.
  */
@@ -100,17 +102,49 @@
 
 /* ── Config accessors (0 in the config means "use the documented default") ── */
 
+/* v14 (SoftDial v5.19): the adaptive ladder.  One stats tick moves at
+ * most ONE rung — v13 halved (64k -> 32k in a single 2 s tick) and
+ * +25%'d, which is audible pumping on a marginal link even with the
+ * dead band and the 5-tick recovery.  Rungs are the rates the Opus
+ * encoder actually codes well at; the floor is 20000 (BSDK_FEC_MIN_BR),
+ * the ceiling the negotiated 64k. */
+static const uint32_t adapt_ladder[] = { 20000u, 24000u, 32000u,
+					 48000u, 64000u };
+
+/* One rung down from cur (or the floor); one rung up (or the ceiling).
+ * Exposed (not static) only so the host unit test can exercise it. */
+uint32_t bsdk_adapt_ladder_step(uint32_t cur, bool down)
+{
+	size_t i;
+
+	if (down) {
+		uint32_t prev = adapt_ladder[0];
+		for (i = 0; i < RE_ARRAY_SIZE(adapt_ladder); i++) {
+			if (adapt_ladder[i] >= cur)
+				return prev;
+			prev = adapt_ladder[i];
+		}
+		return adapt_ladder[RE_ARRAY_SIZE(adapt_ladder) - 1];
+	}
+
+	for (i = 0; i < RE_ARRAY_SIZE(adapt_ladder); i++) {
+		if (adapt_ladder[i] > cur)
+			return adapt_ladder[i];
+	}
+	return adapt_ladder[RE_ARRAY_SIZE(adapt_ladder) - 1];
+}
+
 static uint32_t adapt_min_br(void)
 {
 	uint32_t v = g_bsdk.cfg.adapt_min_bitrate ? g_bsdk.cfg.adapt_min_bitrate
-	                                          : 12000u;
+	                                          : 20000u;
 	return v < BSDK_ADAPT_BR_MIN ? BSDK_ADAPT_BR_MIN : v;
 }
 
 static uint32_t adapt_max_br(void)
 {
 	uint32_t v = g_bsdk.cfg.adapt_max_bitrate ? g_bsdk.cfg.adapt_max_bitrate
-	                                          : 32000u;
+	                                          : 64000u;
 	if (v > BSDK_ADAPT_BR_MAX)
 		v = BSDK_ADAPT_BR_MAX;
 	/* A max below min would make every step a no-op in one direction. */
@@ -575,7 +609,9 @@ static void bitrate_tick(struct medut_call *lc,
 		if (cur > BSDK_FEC_MIN_BR)
 			lc->adapt_step_loss = lc->fec.smooth > loss
 			                    ? lc->fec.smooth : loss;
-		next = cur / 2;
+		/* v14: one ladder rung per tick, not a halve (64k -> 32k in
+		 * one tick was audible pumping). */
+		next = bsdk_adapt_ladder_step(cur, true);
 		if (next < min_br)
 			next = min_br;
 	}
@@ -583,7 +619,8 @@ static void bitrate_tick(struct medut_call *lc,
 		if (++lc->adapt_clean_ticks < adapt_recover_ticks())
 			return;
 		lc->adapt_clean_ticks = 0;
-		next = cur + cur / 4;
+		/* v14: one ladder rung per tick, not +25%. */
+		next = bsdk_adapt_ladder_step(cur, false);
 		if (next > max_br)
 			next = max_br;
 		/* Back above the floor: FEC may come back if the loss does. */

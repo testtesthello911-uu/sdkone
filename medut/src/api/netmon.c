@@ -2360,8 +2360,13 @@ static void set_policy_fn(void *arg)
 int medut_network_set_handover_policy(bool reinvite_calls,
                                          bool hangup_on_failure)
 {
+	/* v14: forced off — see medut_init.  A caller that asks for it
+	 * gets a log line, not a hangup. */
+	if (hangup_on_failure)
+		MDT_INFO("Medut: hangup-on-migration-failure refused (v14: "
+			 "migration failure never hangs up)\n");
 	policy_ctx_t ctx = { .reinvite = reinvite_calls,
-	                     .hangup   = hangup_on_failure };
+	                     .hangup   = false };
 	return bsdk_dispatch_sync(set_policy_fn, &ctx);
 }
 

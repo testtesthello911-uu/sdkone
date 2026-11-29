@@ -8,7 +8,9 @@ import java.nio.ByteBuffer
  *
  * The processing toggles reach calls that are already up, from their next
  * frame.  On Android the VOICE_COMMUNICATION capture path already cancels echo
- * and runs NS/AGC, so the SDK keeps its own NS/AGC off there (see medut.h).
+ * and runs NS, so the SDK keeps its own NS off there; its own AGC runs on
+ * the phone path too since v14 (max +12 dB), alongside the APM's
+ * GainController1 (see medut.h).
  */
 class SdkOneAudio internal constructor() {
     private val gate get() = SdkOne.gate
@@ -50,16 +52,34 @@ class SdkOneAudio internal constructor() {
     fun setJitterBufferType(type: JitterBufferType) =
         gate.read(null, "medut_set_jitter_buffer_type") { Native.setJitterBufferType(type.value) }
 
+    /** Jitter buffer initial depth in ms for calls set up after this;
+     *  0 restores the default (the minimum depth).  Clamped to the
+     *  configured bounds at allocation (v14, B-05 A3). */
+    fun setJitterBufferInitMs(ms: Int) =
+        gate.read(null, "medut_set_jitter_buffer_init_ms") { Native.setJitterBufferInitMs(ms) }
+
+    /** Audio driver for calls set up after this: "auto" (the platform
+     *  driver — "aaudio" when it registered, else "sles_vc"), "aaudio"
+     *  (AAudio, Android 26+; falls back to OpenSL ES when the stream
+     *  refuses), or "opensles".  Throws when the named driver is not
+     *  registered on this build (v14, C2). */
+    fun setAudioDriver(driver: String) = gate.read(null, "medut_audio_set_driver") {
+        check(Native.setAudioDriver(driver), "medut_audio_set_driver")
+    }
+
+    /** The audio driver in use now ("aaudio", "sles_vc", "external" or "null"). */
+    fun getAudioDriver(): String? = gate.read(null, "medut_audio_get_driver") { Native.getAudioDriver() }
+
     /** Link-adaptive bit rate.  0 for a bound keeps the configured value. */
     @JvmOverloads
     fun setAdaptiveBitrate(enabled: Boolean, minBps: Int = 0, maxBps: Int = 0) =
         gate.read(null, "medut_set_adaptive_bitrate") { Native.setAdaptiveBitrate(enabled, minBps, maxBps) }
 
     /** Minimum Opus FEC redundancy in percent, once FEC is active
-     *  (0 = no floor; clamped to 0..25).  Takes effect on the next
-     *  stats tick / encoder update — e.g. 12 on Wi-Fi, 25 on mobile.
-     *  A floor never turns FEC on by itself, never overrides
-     *  congestion, and never raises a pinned expected loss. */
+     *  (default 12, v14; 0 = no floor; clamped to 0..25).  Takes effect
+     *  on the next stats tick / encoder update — e.g. 12 on Wi-Fi,
+     *  25 on mobile.  A floor never turns FEC on by itself, never
+     *  overrides congestion, and never raises a pinned expected loss. */
     fun setOpusFecMinPct(pct: Int) =
         gate.read(null, "medut_set_opus_fec_min_pct") { Native.setOpusFecMinPct(pct) }
 

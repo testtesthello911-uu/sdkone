@@ -603,12 +603,21 @@ static int csl_parse(struct pl *pl, char *str, size_t sz)
 	return 0;
 }
 
-/* "name[/srate[/ch]],..." → references to the registered codecs. */
-static void codecs_set(struct mdt_ua *ua, const char *codecs)
+/* "name[/srate[/ch]],..." -> references to the registered codecs, appended
+ * to out using the caller's le storage (lev, max entries).  Returns the
+ * number appended.  Unknown names are skipped with a warning -- an offer
+ * with a name the registry does not know is a broken call, not an error
+ * to fail the whole list over.  Shared with the per-call codec list
+ * (call.c): the account list and a call's list parse the same CSV. */
+size_t mdt_codecs_build(struct list *out, struct le *lev, size_t max,
+			const char *codecs)
 {
 	struct pl acs;
 	char cname[64];
-	unsigned i = 0;
+	size_t i = 0;
+
+	if (!out || !lev || !codecs)
+		return 0;
 
 	pl_set_str(&acs, codecs);
 
@@ -630,16 +639,26 @@ static void codecs_set(struct mdt_ua *ua, const char *codecs)
 		ac = mdt_aucodec_find(mdt_aucodecl(), cname, srate, ch);
 		if (!ac) {
 			MDT_WARN("sip: audio codec not found: %s/%u/%u\n",
-				  cname, srate, ch);
+				 cname, srate, ch);
 			continue;
 		}
 
-		/* References into the registry, in the account's order. */
-		list_append(&ua->aucodecl, &ua->acv[i++], (void *)ac);
-		if (i >= RE_ARRAY_SIZE(ua->acv))
+		/* References into the registry, in the list's order. */
+		list_append(out, &lev[i++], (void *)ac);
+		if (i >= max)
 			break;
 	}
+
+	return i;
 }
+
+
+static void codecs_set(struct mdt_ua *ua, const char *codecs)
+{
+	(void)mdt_codecs_build(&ua->aucodecl, ua->acv,
+			       RE_ARRAY_SIZE(ua->acv), codecs);
+}
+
 
 struct list *mdt_ua_aucodecl(const struct mdt_ua *ua)
 {

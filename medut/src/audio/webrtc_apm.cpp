@@ -49,6 +49,14 @@ extern "C" void bsdk_apm_configure(struct bsdk_apm *apm, bool aec, bool ns)
 	c.high_pass_filter.enabled  = true;
 	c.noise_suppression.enabled = ns;
 	c.noise_suppression.level   = AudioProcessing::Config::NoiseSuppression::kHigh;
+	/* v14 (SoftDial v5.19): in-APM AGC — GainController1, adaptive
+	 * digital (the R1 aaec AGC, and the SDK Five apm.cc pattern against
+	 * this same webrtc-audio-processing 1.3).  The APM's own AGC runs
+	 * on the phone path, where the custom RMS AGC used to stand down;
+	 * there is no max-gain knob in the GainController1 config — the
+	 * 12 dB clamp lives on the custom AGC (processing.c). */
+	c.gain_controller1.enabled  = true;
+	c.gain_controller1.mode     = AudioProcessing::Config::GainController1::kAdaptiveDigital;
 	p->ApplyConfig(c);
 }
 

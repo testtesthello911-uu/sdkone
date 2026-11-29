@@ -150,6 +150,26 @@ for so in $(find "$WORK/so" -name 'libsdkone.so'); do
 	# RNNoise
 	need "${SOFTSTUDIO_RNNOISE:-on}" "rnnoise_create" "RNNoise (librnnoise)" "$SYM"
 	forbid "${SOFTSTUDIO_RNNOISE:-on}" "rnnoise_create" "RNNoise (librnnoise)" "$SYM"
+	# v14 (SoftDial v5.19): transcode, codec list/lock, DNS pinning,
+	# audio driver (AAudio), limiter, JB initial depth
+	need on "medut_transcode_create" "Transcode (ss_transcode.c)" "$SYM"
+	need on "medut_transcode_g711_to_pcm48" "Transcode G.711->48k" "$SYM"
+	need on "medut_transcode_pcm48_to_g711" "Transcode 48k->G.711" "$SYM"
+	need on "medut_call_set_codec_list" "Per-call codec list (C9)" "$SYM"
+	need on "medut_set_codec_lock" "Global codec lock (C9)" "$SYM"
+	need on "medut_dns_set_nameservers" "DNS nameserver pin (v14)" "$SYM"
+	need on "medut_dns_get_nameservers" "DNS nameserver read (v14)" "$SYM"
+	need on "medut_audio_set_driver" "Audio driver select (C2)" "$SYM"
+	need on "medut_audio_get_driver" "Audio driver read (C2)" "$SYM"
+	need on "ss_limiter_filter" "Soft limiter (C3)" "$SYM"
+	need on "bsdk_aaudio_init" "AAudio driver (C2)" "$SYM"
+	need on "medut_set_jitter_buffer_init_ms" "JB initial depth (B-05 A3)" "$SYM"
+	need on "Java_com_softstudio_sdkone_internal_Native_setAudioDriver" "Native.setAudioDriver JNI" "$SYM"
+	need on "Java_com_softstudio_sdkone_internal_Native_callSetCodecList" "Native.callSetCodecList JNI" "$SYM"
+	need on "Java_com_softstudio_sdkone_internal_Native_setCodecLock" "Native.setCodecLock JNI" "$SYM"
+	need on "Java_com_softstudio_sdkone_internal_Native_setDnsNameservers" "Native.setDnsNameservers JNI" "$SYM"
+	need on "Java_com_softstudio_sdkone_internal_Native_transcodeCreate" "Native.transcodeCreate JNI" "$SYM"
+	need on "Java_com_softstudio_sdkone_internal_Native_transcodeG711ToPcm48" "Native.transcodeG711ToPcm48 JNI" "$SYM"
 	# VAD
 	need "${SOFTSTUDIO_VAD:-on}" "ss_vad_is_voiced" "VAD (ss_vad)" "$SYM"
 	forbid "${SOFTSTUDIO_VAD:-on}" "ss_vad_is_voiced" "VAD (ss_vad)" "$SYM"

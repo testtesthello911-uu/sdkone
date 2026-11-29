@@ -390,7 +390,9 @@ static void fill_config(JNIEnv *env, jobject o, medut_config_t *c,
 	c->net_monitor_interval_s = (uint32_t)get_i(env, o, "netMonitorIntervalSeconds");
 	c->net_settle_ms          = (uint32_t)get_i(env, o, "netSettleMs");
 	c->net_reinvite_calls     = get_z(env, o, "netReinviteCalls");
-	c->net_hangup_on_migration_failure = get_z(env, o, "netHangupOnMigrationFailure");
+	/* v14: forced false — a failed network migration never hangs up a
+	 * call (see medut_init).  The Kotlin field is not read. */
+	c->net_hangup_on_migration_failure = false;
 	c->net_verify_ms          = (uint32_t)get_i(env, o, "netVerifyMs");
 	c->net_max_attempts       = (uint32_t)get_i(env, o, "netMaxAttempts");
 	c->net_ice_handover       = (medut_ice_handover_t)
@@ -1291,6 +1293,19 @@ JNIEXPORT jint FN(jname)(JNIEnv *env, jclass cls, jlong c, jstring s)         \
 CALL_STR_OP(callTransfer,    medut_call_transfer)
 CALL_STR_OP(callRecordStart, medut_call_record_start)
 
+/* v14 (C9): per-call codec list.  A null string clears the list — the
+ * CALL_STR_OP macro cannot express that (it maps null to INVAL), so
+ * this one is written out. */
+JNIEXPORT jint FN(callSetCodecList)(JNIEnv *env, jclass cls, jlong c,
+				   jstring csv)
+{
+	(void)cls;
+	char *s = jstr_dup(env, csv);
+	int err = medut_call_set_codec_list(H(c), s);
+	free(s);
+	return err;
+}
+
 JNIEXPORT jint FN(callAddHeader)(JNIEnv *env, jclass cls, jlong c,
 				 jstring name, jstring value)
 {
@@ -1523,6 +1538,129 @@ JNIEXPORT void FN(setJitterBufferType)(JNIEnv *env, jclass cls, jint type)
 	medut_set_jitter_buffer_type((medut_jbuf_type_t)type);
 }
 
+/* v14 (B-05 A3): initial JB depth in ms (0 = the minimum depth). */
+JNIEXPORT void FN(setJitterBufferInitMs)(JNIEnv *env, jclass cls, jint ms)
+{
+	(void)env; (void)cls;
+	medut_set_jitter_buffer_init_ms((uint32_t)ms);
+}
+
+/* v14 (C2): audio driver — "auto", "aaudio" or "opensles".  Returns 0,
+ * or ENOENT when the named driver is not registered on this build. */
+JNIEXPORT jint FN(setAudioDriver)(JNIEnv *env, jclass cls, jstring name)
+{
+	(void)cls;
+	char *n = jstr_dup(env, name);
+	int err = n ? medut_audio_set_driver(n) : MEDUT_ERR_INVAL;
+	free(n);
+	return err;
+}
+
+JNIEXPORT jstring FN(getAudioDriver)(JNIEnv *env, jclass cls)
+{
+	(void)cls;
+	return new_jstr(env, medut_audio_get_driver());
+}
+
+/* ── v14 (C8) in-engine transcode ────────────────────────────────────────── */
+
+/* One transcode object per call direction-pair; the handle is the native
+ * pointer as a long.  0 = creation failed. */
+JNIEXPORT jlong FN(transcodeCreate)(JNIEnv *env, jclass cls)
+{
+	(void)env; (void)cls;
+	struct medut_transcode *t = NULL;
+	if (medut_transcode_create(&t) != 0)
+		return 0;
+	return (jlong)(intptr_t)t;
+}
+
+JNIEXPORT void FN(transcodeDestroy)(JNIEnv *env, jclass cls, jlong h)
+{
+	(void)env; (void)cls;
+	medut_transcode_destroy((struct medut_transcode *)(intptr_t)h);
+}
+
+/* G.711 (8 kHz, whole 10 ms frames) -> PCM 48 kHz mono.  Returns null
+ * on a bad handle, a wrong input length, or an output allocation failure. */
+JNIEXPORT jshortArray FN(transcodeG711ToPcm48)(JNIEnv *env, jclass cls,
+					      jlong h, jbyteArray g711,
+					      jboolean alaw)
+{
+	struct medut_transcode *t = (struct medut_transcode *)(intptr_t)h;
+	jshortArray out = NULL;
+	(void)cls;
+
+	if (!t || !g711)
+		return NULL;
+
+	jsize n = (*env)->GetArrayLength(env, g711);
+	if (n <= 0 || n % 80 != 0)
+		return NULL;
+
+	size_t pcmc = (size_t)(n / 80) * 480;
+	int16_t *pcm = malloc(pcmc * sizeof(int16_t));
+	uint8_t *in = malloc((size_t)n);
+	if (!pcm || !in) {
+		free(pcm);
+		free(in);
+		return NULL;
+	}
+	(*env)->GetByteArrayRegion(env, g711, 0, n, (jbyte *)in);
+
+	size_t outc = pcmc;
+	if (medut_transcode_g711_to_pcm48(t, pcm, &outc, in, (size_t)n,
+					  alaw ? 1 : 0) == 0) {
+		out = (*env)->NewShortArray(env, (jsize)outc);
+		if (out)
+			(*env)->SetShortArrayRegion(env, out, 0, (jsize)outc,
+						   pcm);
+	}
+	free(pcm);
+	free(in);
+	return out;
+}
+
+/* PCM 48 kHz mono (whole 10 ms frames) -> G.711.  Returns null on a bad
+ * handle, a wrong input length, or an output allocation failure. */
+JNIEXPORT jbyteArray FN(transcodePcm48ToG711)(JNIEnv *env, jclass cls,
+					     jlong h, jshortArray pcm48,
+					     jboolean alaw)
+{
+	struct medut_transcode *t = (struct medut_transcode *)(intptr_t)h;
+	jbyteArray out = NULL;
+	(void)cls;
+
+	if (!t || !pcm48)
+		return NULL;
+
+	jsize n = (*env)->GetArrayLength(env, pcm48);
+	if (n <= 0 || n % 480 != 0)
+		return NULL;
+
+	size_t g711c = (size_t)(n / 480) * 80;
+	int16_t *in = malloc((size_t)n * sizeof(int16_t));
+	uint8_t *g711 = malloc(g711c);
+	if (!in || !g711) {
+		free(in);
+		free(g711);
+		return NULL;
+	}
+	(*env)->GetShortArrayRegion(env, pcm48, 0, n, in);
+
+	size_t outc = g711c;
+	if (medut_transcode_pcm48_to_g711(t, g711, &outc, in, (size_t)n,
+					  alaw ? 1 : 0) == 0) {
+		out = (*env)->NewByteArray(env, (jsize)outc);
+		if (out)
+			(*env)->SetByteArrayRegion(env, out, 0, (jsize)outc,
+						  (const jbyte *)g711);
+	}
+	free(in);
+	free(g711);
+	return out;
+}
+
 JNIEXPORT void FN(setAdaptiveBitrate)(JNIEnv *env, jclass cls, jboolean on,
 				      jint min_bps, jint max_bps)
 {
@@ -1717,6 +1855,41 @@ JNIEXPORT void FN(setDnsSrvFailover)(JNIEnv *env, jclass cls, jboolean on)
 {
 	(void)env; (void)cls;
 	medut_set_dns_srv_failover(on);
+}
+
+/* v14: pinned nameservers (DNS fix).  NULL clears the pin. */
+JNIEXPORT jint FN(setDnsNameservers)(JNIEnv *env, jclass cls, jstring csv)
+{
+	(void)cls;
+	char *s = jstr_dup(env, csv);
+	int err = medut_dns_set_nameservers(s);
+	free(s);
+	return err;
+}
+
+JNIEXPORT jstring FN(getDnsNameservers)(JNIEnv *env, jclass cls)
+{
+	(void)cls;
+	char buf[512];
+	if (medut_dns_get_nameservers(buf, sizeof(buf)) != 0)
+		return NULL;
+	return new_jstr(env, buf);
+}
+
+JNIEXPORT void FN(dnsRefresh)(JNIEnv *env, jclass cls)
+{
+	(void)env; (void)cls;
+	medut_dns_refresh();
+}
+
+/* v14 (C9): global codec lock — NULL clears it. */
+JNIEXPORT jint FN(setCodecLock)(JNIEnv *env, jclass cls, jstring csv)
+{
+	(void)cls;
+	char *s = jstr_dup(env, csv);
+	int err = medut_set_codec_lock(s);
+	free(s);
+	return err;
 }
 
 JNIEXPORT jstring FN(networkLocalAddr)(JNIEnv *env, jclass cls)

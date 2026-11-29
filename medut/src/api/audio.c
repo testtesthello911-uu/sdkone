@@ -97,6 +97,37 @@ int medut_audio_set_output_device(const char *name)
 	return err ? err : ctx.result;
 }
 
+/* ── Audio driver selection (v14) ──────────────────────────────────────── */
+
+/* "auto" is the platform driver device.c picked at init; "opensles" is
+ * the app-facing name for the "sles_vc" driver.  Takes effect on calls
+ * established after this call — existing streams keep their driver,
+ * like a device switch mid-call would rebuild them. */
+static void set_driver_fn(void *arg)
+{
+	device_ctx_t *ctx = arg;
+	const char *name = ctx->name;
+
+	if (!str_cmp(name, "auto"))
+		name = mdt_audio_platform();
+	else if (!str_cmp(name, "opensles"))
+		name = "sles_vc";
+
+	ctx->result = mdt_audio_use_driver(name);
+}
+
+int medut_audio_set_driver(const char *name)
+{
+	device_ctx_t ctx = {.name = name, .result = 0};
+	int err = bsdk_dispatch_sync(set_driver_fn, &ctx);
+	return err ? err : ctx.result;
+}
+
+const char *medut_audio_get_driver(void)
+{
+	return mdt_audio_driver();
+}
+
 /* ── App-owned audio device ──────────────────────────────────────────────── */
 
 static void use_external_fn(void *arg)
@@ -349,6 +380,42 @@ int medut_call_set_dscp_rtp(medut_call_handle_t call, uint8_t dscp)
 	return err ? err : ctx.result;
 }
 
+/* ── v14 per-call codec list / global codec lock ───────────────────────── */
+
+typedef struct {
+	struct medut_call *lc;
+	const char        *codecs;
+	int                result;
+} codec_list_ctx_t;
+
+static void set_codec_list_fn(void *arg)
+{
+	codec_list_ctx_t *ctx = arg;
+	if (!ctx->lc->ec) { ctx->result = ENOENT; return; }
+
+	ctx->result = mdt_call_set_codec_list(ctx->lc->ec, ctx->codecs);
+}
+
+int medut_call_set_codec_list(medut_call_handle_t call, const char *codecs)
+{
+	if (!call) return MEDUT_ERR_INVAL;
+	codec_list_ctx_t ctx = { .lc = call, .codecs = codecs, .result = 0 };
+	int err = bsdk_dispatch_sync(set_codec_list_fn, &ctx);
+	return err ? err : ctx.result;
+}
+
+static void set_codec_lock_fn(void *arg)
+{
+	const char **codecs = arg;
+	(void)mdt_codec_lock_set(*codecs);
+}
+
+int medut_set_codec_lock(const char *codecs)
+{
+	const char *csv = codecs;
+	return bsdk_dispatch_sync(set_codec_lock_fn, &csv);
+}
+
 /* ── Global jitter buffer bounds ─────────────────────────────────────────── */
 
 typedef struct {
@@ -369,6 +436,20 @@ void medut_set_jitter_buffer(uint32_t min_ms, uint32_t max_ms)
 	bsdk_dispatch_sync(set_jbuf_fn, &ctx);
 	g_bsdk.cfg.jitter_buffer_min_ms = min_ms;
 	g_bsdk.cfg.jitter_buffer_max_ms = max_ms;
+}
+
+/* ── medut_set_jitter_buffer_init_ms (v14, B-05 A3) ─────────────────────── */
+
+static void set_jbuf_init_fn(void *arg)
+{
+	uint32_t *ms = arg;
+	mdt_jbuf_configure_init(*ms);
+}
+
+void medut_set_jitter_buffer_init_ms(uint32_t init_ms)
+{
+	bsdk_dispatch_sync(set_jbuf_init_fn, &init_ms);
+	g_bsdk.cfg.jitter_buffer_init_ms = init_ms;
 }
 
 /* ── medut_set_jitter_buffer_type ──────────────────────────────────────── */

@@ -5,6 +5,10 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include "mdt_stack.h"
 #include "../media/mdt_media.h"
 
@@ -213,6 +217,106 @@ const struct sa *mdt_net_laddr_for(const struct sa *dst)
 
 /* ── DNS ─────────────────────────────────────────────────────────────────── */
 
+/* v14 (SoftDial v5.19): the pinned-nameserver store.  libre's dns_srv_get
+ * only reads /etc/resolv.conf, which Android does not have, so on Android
+ * the resolver came up with zero nameservers and every SRV/NAPTR query
+ * failed before a packet was sent (A/AAAA still worked through bionic's
+ * getaddrinfo, which is why the bug looked like "hostnames fail" rather
+ * than "DNS is broken").  The app pins the nameservers it reads from
+ * ConnectivityManager.getLinkProperties() — the per-network resolvers,
+ * VPNs and Private DNS included — and the stack then never re-reads a
+ * source that cannot answer.  Nothing here is ever a hardcoded fallback:
+ * a wrong nameserver is worse than none, because it answers authoritatively
+ * for the wrong network.
+ *
+ * (The two 1.1.1.1 occurrences in this tree — stack.c find_laddr_af and
+ * libre net.c net_default_source_addr_get — are route-lookup dummy
+ * destinations, "which local address routes to the internet", not
+ * nameservers.  They stay.) */
+static char s_dns_pinned[512] = "";
+static bool s_dns_pinned_set = false;
+
+/* Parse "ip[:port],..." (IPv6 as [::1] or [::1]:53) into struct sa.
+ * Exposed (not static) only so the host unit test can exercise it. */
+int mdt_dns_parse_servers(const char *csv, struct sa *nsv, size_t max,
+			  size_t *nsn)
+{
+	size_t n = 0;
+	const char *p = csv;
+
+	if (!csv || !nsv || !nsn || max == 0)
+		return EINVAL;
+
+	while (*p && n < max) {
+		char item[128];
+		size_t len = 0;
+		uint16_t port = 53;
+		struct sa sa;
+
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (!*p)
+			break;
+
+		while (*p && *p != ',' && len < sizeof(item) - 1)
+			item[len++] = *p++;
+		item[len] = '\0';
+		if (*p == ',')
+			p++;
+
+		/* Trailing spaces inside the item. */
+		while (len > 0 && (item[len-1] == ' ' || item[len-1] == '\t'))
+			item[--len] = '\0';
+		if (len == 0)
+			continue;
+
+		if (item[0] == '[') {
+			/* [ipv6] or [ipv6]:port */
+			char *close = strchr(item, ']');
+			char addr[64];
+			size_t alen;
+			if (!close)
+				return EINVAL;
+			alen = (size_t)(close - item - 1);
+			if (alen >= sizeof(addr))
+				return EINVAL;
+			memcpy(addr, item + 1, alen);
+			addr[alen] = '\0';
+			if (close[1] == ':')
+				port = (uint16_t)atoi(close + 2);
+			else if (close[1] != '\0')
+				return EINVAL;
+			if (sa_set_str(&sa, addr, port))
+				return EINVAL;
+		}
+		else {
+			/* One ':' means ipv4:port; more means a bare IPv6. */
+			char *colon = strchr(item, ':');
+			if (colon && !strchr(colon + 1, ':')) {
+				char addr[64];
+				size_t alen = (size_t)(colon - item);
+				if (alen >= sizeof(addr))
+					return EINVAL;
+				memcpy(addr, item, alen);
+				addr[alen] = '\0';
+				port = (uint16_t)atoi(colon + 1);
+				if (sa_set_str(&sa, addr, port))
+					return EINVAL;
+			}
+			else {
+				if (sa_set_str(&sa, item, port))
+					return EINVAL;
+			}
+		}
+
+		nsv[n++] = sa;
+	}
+
+	*nsn = n;
+	return n == 0 ? EINVAL : 0;
+}
+
+
 static int dns_servers(struct sa *nsv, uint32_t *nsn)
 {
 	char domain[64] = "";
@@ -225,10 +329,57 @@ struct dnsc *mdt_net_dnsc(void)
 	return g_mdt.dnsc;
 }
 
+/* Pin nameservers (CSV, "1.1.1.1,8.8.8.8" — any resolvers the app chose;
+ * the value is the app's, never a hardcoded default).  Applies them to
+ * the resolver at once and stops mdt_net_dns_refresh() from overwriting
+ * them on network change.  NULL or "" clears the pin and refreshes from
+ * the system source.  Re thread only. */
+int mdt_net_dns_set_servers(const char *csv)
+{
+	struct sa nsv[8];
+	size_t nsn = 0;
+	int err;
+
+	s_dns_pinned[0] = '\0';
+	s_dns_pinned_set = false;
+
+	if (!csv || !csv[0]) {
+		mdt_net_dns_refresh();
+		return 0;
+	}
+
+	err = mdt_dns_parse_servers(csv, nsv, RE_ARRAY_SIZE(nsv), &nsn);
+	if (err)
+		return err;
+
+	if (!g_mdt.dnsc)
+		return ENODEV;
+
+	err = dnsc_srv_set(g_mdt.dnsc, nsv, (uint32_t)nsn);
+	if (err)
+		return err;
+
+	str_ncpy(s_dns_pinned, csv, sizeof(s_dns_pinned));
+	s_dns_pinned_set = true;
+	MDT_INFO("net: DNS nameservers pinned: %s\n", csv);
+	return 0;
+}
+
+const char *mdt_net_dns_get_servers(void)
+{
+	return s_dns_pinned_set ? s_dns_pinned : "";
+}
+
 void mdt_net_dns_refresh(void)
 {
 	struct sa nsv[8];
 	uint32_t nsn = RE_ARRAY_SIZE(nsv);
+
+	/* Pinned nameservers are the app's explicit choice; a network
+	 * change must not silently replace them with the system source —
+	 * which, on Android, is the source that cannot answer. */
+	if (s_dns_pinned_set)
+		return;
 
 	if (!g_mdt.dnsc || dns_servers(nsv, &nsn))
 		return;
@@ -251,6 +402,32 @@ int mdt_stack_init(const char *conf_dir)
 
 	if (dns_servers(nsv, &nsn))
 		nsn = 0;
+
+#ifdef __ANDROID__
+	/* v14: when /etc/resolv.conf yields nothing (always, on Android),
+	 * read the system properties net.dns1..net.dns4 as a fallback.
+	 * They stopped being exposed in Oreo, so on modern Android this
+	 * finds nothing and the resolver still starts empty — which is why
+	 * the app must pin its servers from ConnectivityManager (see
+	 * mdt_net_dns_set_servers).  No hardcoded fallback nameserver: a
+	 * wrong resolver is worse than none.  Harmless on Oreo+. */
+	if (nsn == 0) {
+		static const char *props[] = {
+			"net.dns1", "net.dns2", "net.dns3", "net.dns4"
+		};
+		size_t i;
+		for (i = 0; i < RE_ARRAY_SIZE(props) && nsn < 8; i++) {
+			char val[PROP_VALUE_MAX];
+			if (__system_property_get(props[i], val) > 0 &&
+			    val[0] &&
+			    sa_set_str(&nsv[nsn], val, 53) == 0)
+				nsn++;
+		}
+		if (nsn > 0)
+			MDT_INFO("net: %u DNS nameserver(s) from net.dns*\n",
+				 (unsigned)nsn);
+	}
+#endif
 
 	err = dnsc_alloc(&g_mdt.dnsc, NULL, nsv, nsn);
 	if (err)

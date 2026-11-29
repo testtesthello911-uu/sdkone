@@ -97,6 +97,15 @@ int  mdt_net_af(void);
 const struct sa *mdt_net_laddr_af(int af);
 /* Reload nameservers from the system (only when the app configured none). */
 void mdt_net_dns_refresh(void);
+/* Parse "ip[:port],..." into struct sa (stack.c).  Exposed for the host
+ * unit test; the app uses medut_dns_set_nameservers(). */
+int mdt_dns_parse_servers(const char *csv, struct sa *nsv, size_t max,
+			  size_t *nsn);
+/* Pin nameservers (v14): applies them to the resolver and stops
+ * mdt_net_dns_refresh() from overwriting them.  NULL/"" clears the pin. */
+int mdt_net_dns_set_servers(const char *csv);
+/* The pinned CSV, or "" when nothing is pinned. */
+const char *mdt_net_dns_get_servers(void);
 
 /* ── Accounts (account.c, headers.c, presence.c, message.c) ────────────── */
 
@@ -258,6 +267,9 @@ int  mdt_call_media_snap(const struct mdt_call *ec, struct mdt_media_snap *s);
 /* Jitter buffer type and bounds for streams opened from now on. */
 void mdt_jbuf_configure(medut_jbuf_type_t type, uint32_t min_ms,
                         uint32_t max_ms);
+/* v14 (B-05 A3): initial JB depth [ms] for streams opened from now on
+ * (0 = the minimum depth). */
+void mdt_jbuf_configure_init(uint32_t init_ms);
 
 /* ── Audio devices (audio.c) ───────────────────────────────────────────── */
 
@@ -269,6 +281,9 @@ bool mdt_audio_is_external(void);
 /* Select a registered audio driver (mdt_ausrc + mdt_auplay of that name) for every
  * stream and future ones.  ENOENT when no such driver is registered. */
 int  mdt_audio_use_driver(const char *name);
+/* v14: the platform driver device.c picked at init ("aaudio", "sles_vc"
+ * or "null") — the target of medut_audio_set_driver("auto"). */
+const char *mdt_audio_platform(void);
 int  mdt_audio_list_devices(bool input, medut_audio_device_t *devices,
                             int max_count);
 

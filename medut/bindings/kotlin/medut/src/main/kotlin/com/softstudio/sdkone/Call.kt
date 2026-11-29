@@ -224,6 +224,16 @@ class Call internal constructor(
     /** Encoder bit rate in bps; 0 returns to the negotiated rate. */
     fun setBitrate(bps: Int) = perform("medut_call_set_bitrate") { Native.callSetBitrate(it, bps) }
 
+    /**
+     * Per-call codec list (v14, C9), "name[/srate[/ch]],..." in offer
+     * order — e.g. "opus/48000/1" for Opus-only.  null clears it.  The
+     * list is consulted at the next media build (a re-INVITE that
+     * rebuilds media): the initial offer is built before the app holds
+     * the call, so for the first offer use [SdkOne.setCodecLock].
+     */
+    fun setCodecList(codecs: String?) =
+        perform("medut_call_set_codec_list") { Native.callSetCodecList(it, codecs) }
+
     // ── Video ────────────────────────────────────────────────────────────
 
     /**

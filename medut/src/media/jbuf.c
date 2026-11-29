@@ -54,6 +54,12 @@ enum {
 	JB_SHRINK_MS       = 10,    /* most one shrink step takes [ms]    */
 	JB_SHRINK_EVERY_MS = 1000,  /* between shrink steps [ms]          */
 	JB_DISCONT_MS      = 1000,  /* transit step that is not delay [ms] */
+	/* v14 (SoftDial v5.19): after a delay spike grows the target, hold
+	 * it for 2 s before any shrink step.  A burst that lasts a second
+	 * and a half used to watch the buffer shrink under it (a shrink
+	 * step every 1 s, 10 ms at a time, from the moment the spike
+	 * passed) and lose the next burst's first frames to lateness. */
+	JB_HOLD_AFTER_SPIKE_MS = 2000,
 };
 #define JB_QUANTILE 0.97f   /* share of recent packets the delay covers */
 #define JB_TAU_S    10.f    /* histogram memory [s] at 20 ms packets    */
@@ -86,6 +92,8 @@ struct mdt_jbuf {
 	uint16_t seq_get;    /**< Sequence number of last played frame       */
 	uint32_t ssrc;       /**< Previous ssrc                              */
 	uint32_t srate;      /**< Clockrate                                  */
+	uint32_t init_ms;    /**< v14 (B-05 A3): initial depth [ms], 0 = min */
+	bool     init_applied; /**< initial depth already applied        */
 	struct {
 		uint32_t offset;         /**< min. timestamp clock offset    */
 		uint32_t last_transit;	 /**< Last frame transit             */
@@ -101,6 +109,9 @@ struct mdt_jbuf {
 					   over the fastest packet      */
 		float hist_sum;		 /**< Total weight in hist           */
 		uint64_t shrink_t;	 /**< Last grow or shrink step [ms]  */
+		uint64_t hold_until; /**< No shrink before this [ms] (v14:
+					 * 2 s hold after a spike grows
+					 * the target)                  */
 	} p;                 /**< Playout specific values                    */
 	mdt_jbuf_next_play_h *next_play_h;   /**< Next playout function          */
 	bool running;        /**< Jitter buffer is running                   */
@@ -275,6 +286,34 @@ void mdt_jbuf_set_srate(struct mdt_jbuf *jb, uint32_t srate)
 
 	mtx_lock(jb->lock);
 	jb->srate = srate;
+
+	/* v14 (B-05 A3): apply the configured initial depth once the rate
+	 * is known, clamped to [mind, maxd].  Before this the buffer
+	 * started at jitter_offset 0 and only the min_lat clamp in
+	 * calc_playout_time kept the first frames from playing at once. */
+	if (!jb->init_applied && jb->init_ms > 0) {
+		uint32_t init = jb->init_ms;
+		if (init < jb->mind)
+			init = jb->mind;
+		if (init > jb->maxd)
+			init = jb->maxd;
+		jb->p.jitter_offset = init * (srate / 1000);
+		jb->init_applied = true;
+	}
+	mtx_unlock(jb->lock);
+}
+
+
+/* v14 (B-05 A3): initial JB depth in ms (0 = the minimum depth).
+ * Applied in mdt_jbuf_set_srate, once, clamped to [mind, maxd]. */
+void mdt_jbuf_set_init(struct mdt_jbuf *jb, uint32_t init_ms)
+{
+	if (!jb)
+		return;
+
+	mtx_lock(jb->lock);
+	jb->init_ms = init_ms;
+	jb->init_applied = false;
 	mtx_unlock(jb->lock);
 }
 
@@ -339,7 +378,10 @@ static void delay_note(struct mdt_jbuf *jb, uint32_t transit)
 /* the delay that JB_QUANTILE of recent packets arrived
  * within, plus JB_MARGIN_MS, in timestamp units.  Grows at once; shrinks
  * by at most JB_SHRINK_MS per JB_SHRINK_EVERY_MS, so a quiet second does
- * not throw away the buffer the next burst needs, and each step is small. */
+ * not throw away the buffer the next burst needs, and each step is small.
+ * v14: a grow also arms a 2 s hold (JB_HOLD_AFTER_SPIKE_MS) — no shrink
+ * step at all while the hold runs, so a burst's tail does not watch the
+ * buffer shrink under it. */
 static uint32_t delay_target(struct mdt_jbuf *jb)
 {
 	uint32_t cur = jb->p.jitter_offset;
@@ -369,8 +411,10 @@ static uint32_t delay_target(struct mdt_jbuf *jb)
 	if (want > cur) {
 		cur = want;
 		jb->p.shrink_t = now;
+		jb->p.hold_until = now + JB_HOLD_AFTER_SPIKE_MS;
 	}
-	else if (want < cur && now - jb->p.shrink_t >= JB_SHRINK_EVERY_MS) {
+	else if (want < cur && now >= jb->p.hold_until &&
+	         now - jb->p.shrink_t >= JB_SHRINK_EVERY_MS) {
 		cur = cur - want > step ? cur - step : want;
 		jb->p.shrink_t = now;
 	}
@@ -386,7 +430,10 @@ static uint32_t adjust_due_to_jitter(struct mdt_jbuf *jb, struct packet *p)
 	/* Check for first frame */
 	if (!jb->p.last_transit) {
 		jb->p.last_transit = transit;
-		return 0;
+		/* No jitter history yet: the best estimate is the
+		 * configured initial depth (v14, B-05 A3) — 0 when no
+		 * initial depth was set, i.e. the old behaviour. */
+		return jb->p.jitter_offset;
 	}
 
 	int d = transit - jb->p.last_transit;

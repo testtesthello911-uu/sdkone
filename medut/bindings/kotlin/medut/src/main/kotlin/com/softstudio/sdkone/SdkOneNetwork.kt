@@ -53,6 +53,8 @@ class SdkOneNetwork internal constructor() {
 
     fun setHandoverPolicy(reinviteCalls: Boolean, hangupOnFailure: Boolean) =
         gate.read(null, "medut_network_set_handover_policy") {
+            /* v14: hangupOnFailure is accepted and ignored — a failed
+             * migration never hangs up a call (see medut.h). */
             check(Native.networkSetHandoverPolicy(reinviteCalls, hangupOnFailure),
                 "medut_network_set_handover_policy")
         }
