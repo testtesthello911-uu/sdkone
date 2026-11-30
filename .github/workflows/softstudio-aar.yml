@@ -193,7 +193,7 @@ jobs:
       - name: Two-CLI call test (audio + video + DTMF + chat, corr >= 0.85)
         run: |
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
-          # Attempt 9 (C8 teardown abort): every CLI runs under gdb so
+          # Attempt 10 (C8 teardown abort): every CLI runs under gdb so
           # a SIGABRT at teardown leaves a backtrace in its log, and
           # ANY abort / non-zero exit FAILS the step.  Attempts 6–8
           # aborted 1–2 CLI processes per run AFTER [RESULT] PASS
@@ -225,6 +225,20 @@ jobs:
               tail -20 "$log"
               exit 1
             fi
+            # Attempt 10: gdb prints "[Inferior ... exited normally]"
+            # on a clean exit and NO "exited with code" line — so a
+            # log with neither line means gdb never ran the inferior
+            # at all, and the checks above would pass vacuously.
+            # Require one of the two lines (wording verified on
+            # local gdb: clean -> "exited normally", non-zero ->
+            # "exited with code N"; on a signal gdb stops before
+            # any inferior-exit line, already caught above).
+            if ! grep -qE "exited normally|exited with code" "$log"; then
+              echo "FAIL: $label has no gdb inferior-exit line — harness broken (gdb never ran?):"
+              tail -20 "$log"
+              exit 1
+            fi
+            echo "OK: $label exited cleanly under gdb"
           }
           # Attempt 5 is DIAGNOSTIC: --verbose on BOTH CLIs (engine
           # log level 3 + SIP trace) so the logs show exactly where
@@ -281,6 +295,38 @@ jobs:
                   print(f"FAIL {path}: video_rx {video_rx} < 30"); ok = False
           sys.exit(0 if ok else 1)
           PYEOF
+          # Attempt 10 (C8): SECOND pass WITHOUT gdb — natural timing.
+          # Attempt 9 (all-gdb) saw zero aborts in 2 runs, after
+          # attempts 6–8 aborted 1–2 CLI processes per run WITHOUT
+          # gdb — so gdb's ptrace may be masking the teardown race.
+          # This pass runs the same calls with no debugger; bash exit
+          # codes are the detector (waits use `|| VAR=$?` so -e does
+          # not swallow the diagnosis).  Logs are *-nogdb.log so the
+          # guard step covers them too.  Verdict here is exit code +
+          # [RESULT] PASS only — the gdb pass above already proves
+          # audio (corr / MOS / DTMF / chat).
+          echo "--- attempt-10 no-gdb pass: two-CLI ---"
+          CALLER_EXIT=0; CALLEE_EXIT=0
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off $VIDEO_FLAG --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-callee-nogdb.log" 2>&1 &
+          CALLEE_PID=$!
+          sleep 2
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off $VIDEO_FLAG --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-caller-nogdb.log" 2>&1 || CALLER_EXIT=$?
+          wait $CALLEE_PID || CALLEE_EXIT=$?
+          echo "no-gdb two-CLI exits: caller=$CALLER_EXIT callee=$CALLEE_EXIT"
+          if [ "$CALLER_EXIT" != "0" ] || [ "$CALLEE_EXIT" != "0" ]; then
+            echo "FAIL: no-gdb two-CLI pass exited non-zero (caller=$CALLER_EXIT callee=$CALLEE_EXIT) — teardown abort reproduced WITHOUT gdb:"
+            echo "--- caller tail ---"; tail -25 "$SOFTSTUDIO_WORK/cli-caller-nogdb.log"
+            echo "--- callee tail ---"; tail -25 "$SOFTSTUDIO_WORK/cli-callee-nogdb.log"
+            for c in core core.* "$SOFTSTUDIO_WORK"/core*; do
+              [ -f "$c" ] || continue
+              echo "--- backtrace from core $c ---"
+              gdb -batch -ex bt -ex "thread apply all bt" "$CLI" "$c" 2>&1 | head -80 || true
+            done
+            exit 1
+          fi
+          grep -q "result=PASS" "$SOFTSTUDIO_WORK/cli-caller-nogdb.log" || { echo "FAIL: no-gdb caller has no PASS [RESULT]"; exit 1; }
+          grep -q "result=PASS" "$SOFTSTUDIO_WORK/cli-callee-nogdb.log" || { echo "FAIL: no-gdb callee has no PASS [RESULT]"; exit 1; }
+          echo "OK: no-gdb two-CLI pass clean (both exits 0, both PASS)"
       - name: Transcode E2E test (G.711 <-> Opus via conference bridge)
         run: |
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
@@ -309,6 +355,20 @@ jobs:
               tail -20 "$log"
               exit 1
             fi
+            # Attempt 10: gdb prints "[Inferior ... exited normally]"
+            # on a clean exit and NO "exited with code" line — so a
+            # log with neither line means gdb never ran the inferior
+            # at all, and the checks above would pass vacuously.
+            # Require one of the two lines (wording verified on
+            # local gdb: clean -> "exited normally", non-zero ->
+            # "exited with code N"; on a signal gdb stops before
+            # any inferior-exit line, already caught above).
+            if ! grep -qE "exited normally|exited with code" "$log"; then
+              echo "FAIL: $label has no gdb inferior-exit line — harness broken (gdb never ran?):"
+              tail -20 "$log"
+              exit 1
+            fi
+            echo "OK: $label exited cleanly under gdb"
           }
           # Same LOCAL_IP + routable-IP pattern as the call test above
           # (the engine rejects loopback, so 127.0.0.1 can never work).
@@ -375,6 +435,36 @@ jobs:
               print(f"bridge: codec1={m.group(1)} codec2={m.group(2)} members={m.group(3)}")
           sys.exit(0 if ok else 1)
           PYEOF
+          # Attempt 10 (C8): no-gdb second pass for the transcode
+          # legs — same reasoning as the two-CLI pass above (attempt 9
+          # saw zero aborts under gdb; attempts 6–8 aborted the
+          # transcode endpoints without gdb).
+          echo "--- attempt-10 no-gdb pass: transcode ---"
+          EP_PCMU_EXIT=0; EP_OPUS_EXIT=0; BRIDGE_EXIT=0
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-pcmu-nogdb.log" 2>&1 &
+          EP_PCMU_PID=$!
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-opus-nogdb.log" 2>&1 &
+          EP_OPUS_PID=$!
+          sleep 2
+          "$CLI" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 15 --verbose > "$SOFTSTUDIO_WORK/transcode-bridge-nogdb.log" 2>&1 || BRIDGE_EXIT=$?
+          wait $EP_PCMU_PID || EP_PCMU_EXIT=$?
+          wait $EP_OPUS_PID || EP_OPUS_EXIT=$?
+          echo "no-gdb transcode exits: pcmu=$EP_PCMU_EXIT opus=$EP_OPUS_EXIT bridge=$BRIDGE_EXIT"
+          if [ "$EP_PCMU_EXIT" != "0" ] || [ "$EP_OPUS_EXIT" != "0" ] || [ "$BRIDGE_EXIT" != "0" ]; then
+            echo "FAIL: no-gdb transcode pass exited non-zero (pcmu=$EP_PCMU_EXIT opus=$EP_OPUS_EXIT bridge=$BRIDGE_EXIT) — teardown abort reproduced WITHOUT gdb:"
+            echo "--- pcmu tail ---"; tail -25 "$SOFTSTUDIO_WORK/transcode-ep-pcmu-nogdb.log"
+            echo "--- opus tail ---"; tail -25 "$SOFTSTUDIO_WORK/transcode-ep-opus-nogdb.log"
+            echo "--- bridge tail ---"; tail -25 "$SOFTSTUDIO_WORK/transcode-bridge-nogdb.log"
+            for c in core core.* "$SOFTSTUDIO_WORK"/core*; do
+              [ -f "$c" ] || continue
+              echo "--- backtrace from core $c ---"
+              gdb -batch -ex bt -ex "thread apply all bt" "$CLI" "$c" 2>&1 | head -80 || true
+            done
+            exit 1
+          fi
+          grep -q "result=PASS" "$SOFTSTUDIO_WORK/transcode-ep-pcmu-nogdb.log" || { echo "FAIL: no-gdb transcode PCMU endpoint has no PASS [RESULT]"; exit 1; }
+          grep -q "result=PASS" "$SOFTSTUDIO_WORK/transcode-ep-opus-nogdb.log" || { echo "FAIL: no-gdb transcode Opus endpoint has no PASS [RESULT]"; exit 1; }
+          echo "OK: no-gdb transcode pass clean (all exits 0, both PASS)"
       - name: VP9-over-RTP test (offer VP9 first, VP9 decodes)
         run: |
           # OFF (audio-only) builds compile video out: the CLI refuses
@@ -408,6 +498,20 @@ jobs:
               tail -20 "$log"
               exit 1
             fi
+            # Attempt 10: gdb prints "[Inferior ... exited normally]"
+            # on a clean exit and NO "exited with code" line — so a
+            # log with neither line means gdb never ran the inferior
+            # at all, and the checks above would pass vacuously.
+            # Require one of the two lines (wording verified on
+            # local gdb: clean -> "exited normally", non-zero ->
+            # "exited with code N"; on a signal gdb stops before
+            # any inferior-exit line, already caught above).
+            if ! grep -qE "exited normally|exited with code" "$log"; then
+              echo "FAIL: $label has no gdb inferior-exit line — harness broken (gdb never ran?):"
+              tail -20 "$log"
+              exit 1
+            fi
+            echo "OK: $label exited cleanly under gdb"
           }
           LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
           echo "vp9-test local IP: $LOCAL_IP"
@@ -453,7 +557,31 @@ jobs:
                   print(f"FAIL {path}: negotiated video codec is {vcodec}, not VP9"); ok = False
           sys.exit(0 if ok else 1)
           PYEOF
-      - name: Fail on any CLI abort (attempt-9 guard)
+          # Attempt 10 (C8): no-gdb second pass for VP9 — same
+          # reasoning as the two-CLI pass above.
+          echo "--- attempt-10 no-gdb pass: VP9 ---"
+          CALLER_EXIT=0; CALLEE_EXIT=0
+          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15080 --no-register --external-audio --aec-off --video --video-codec vp9 --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-callee-nogdb.log" 2>&1 &
+          CALLEE_PID=$!
+          sleep 2
+          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15082 --no-register --external-audio --aec-off --video --video-codec vp9 --call "sip:alice@${LOCAL_IP}:15080" --dtmf 123 --chat "hello vp9" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-caller-nogdb.log" 2>&1 || CALLER_EXIT=$?
+          wait $CALLEE_PID || CALLEE_EXIT=$?
+          echo "no-gdb VP9 exits: caller=$CALLER_EXIT callee=$CALLEE_EXIT"
+          if [ "$CALLER_EXIT" != "0" ] || [ "$CALLEE_EXIT" != "0" ]; then
+            echo "FAIL: no-gdb VP9 pass exited non-zero (caller=$CALLER_EXIT callee=$CALLEE_EXIT) — teardown abort reproduced WITHOUT gdb:"
+            echo "--- caller tail ---"; tail -25 "$SOFTSTUDIO_WORK/vp9-caller-nogdb.log"
+            echo "--- callee tail ---"; tail -25 "$SOFTSTUDIO_WORK/vp9-callee-nogdb.log"
+            for c in core core.* "$SOFTSTUDIO_WORK"/core*; do
+              [ -f "$c" ] || continue
+              echo "--- backtrace from core $c ---"
+              gdb -batch -ex bt -ex "thread apply all bt" "$CLI" "$c" 2>&1 | head -80 || true
+            done
+            exit 1
+          fi
+          grep -q "result=PASS" "$SOFTSTUDIO_WORK/vp9-caller-nogdb.log" || { echo "FAIL: no-gdb VP9 caller has no PASS [RESULT]"; exit 1; }
+          grep -q "result=PASS" "$SOFTSTUDIO_WORK/vp9-callee-nogdb.log" || { echo "FAIL: no-gdb VP9 callee has no PASS [RESULT]"; exit 1; }
+          echo "OK: no-gdb VP9 pass clean (both exits 0, both PASS)"
+      - name: Fail on any CLI abort (attempt-10 guard)
         run: |
           # Belt-and-braces for the C8 teardown abort: ANY CLI log in
           # this job showing a caught signal fails the job, even in a
@@ -467,6 +595,13 @@ jobs:
             exit 1
           fi
           echo "No CLI process was killed by a signal in this job"
+      - name: Upload CLI logs on failure (attempt-10 diagnostic)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-logs
+          path: ${{ env.SOFTSTUDIO_WORK }}/*.log
+          retention-days: 1
       - name: Measured voice numbers
         run: |
           echo "--- unit tests ---"
