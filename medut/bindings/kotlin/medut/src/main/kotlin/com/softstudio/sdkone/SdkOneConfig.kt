@@ -131,6 +131,7 @@ data class SdkOneConfig(
      * name for source compatibility; do not read it as "session timers
      * are on".
      */
+    @Deprecated("NOT a session timer — controls only the 120 s unanswered-incoming-call timeout.", level = DeprecationLevel.WARNING)
     val sessionTimerEnabled: Boolean = CDefaults.c.session_timer_enabled,
     /**
      * No-op, reserved.  No Session-Expires is ever sent (no RFC 4028

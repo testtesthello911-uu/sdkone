@@ -27,6 +27,7 @@
  * Exit 0 = ALL PASSED.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <ctype.h>

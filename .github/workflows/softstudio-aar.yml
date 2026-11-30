@@ -79,7 +79,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential cmake ninja-build meson \
             autoconf automake libtool pkg-config libssl-dev python3 unzip \
-            gcc-12 g++-12 \
+            gcc-12 g++-12 gdb \
             >/dev/null
           # gcc-12/g++-12: the bundled abseil-cpp 20230125.1 (webrtc-audio-
           # processing) does not compile with GCC 15 (ubuntu-latest
@@ -193,6 +193,39 @@ jobs:
       - name: Two-CLI call test (audio + video + DTMF + chat, corr >= 0.85)
         run: |
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          # Attempt 9 (C8 teardown abort): every CLI runs under gdb so
+          # a SIGABRT at teardown leaves a backtrace in its log, and
+          # ANY abort / non-zero exit FAILS the step.  Attempts 6–8
+          # aborted 1–2 CLI processes per run AFTER [RESULT] PASS
+          # (exit 134) while the job stayed green: the caller exit
+          # was only echoed, the callee wait was `|| true`.
+          # gdb's own exit code is USELESS (1 on clean exit, 255 on
+          # abort — verified locally, gdb 15.1), so the verdict comes
+          # from parsing the gdb log (check_cli_log).  The host CLI
+          # is built RelWithDebInfo + -g, not stripped, so the
+          # backtrace names functions and lines.
+          ulimit -c unlimited || true
+          cli_gdb() {
+            local log="$1"; shift
+            gdb -batch -ex "set pagination off" -ex run -ex bt \
+              -ex "thread apply all bt" --args "$CLI" "$@" \
+              > "$log" 2>&1 < /dev/null || true
+          }
+          check_cli_log() {
+            local log="$1" label="$2" code=""
+            if grep -q "Program received signal" "$log"; then
+              echo "FAIL: $label aborted — backtrace:"
+              grep -A80 "Program received signal" "$log" | head -100
+              echo "--- tail of $log ---"; tail -20 "$log"
+              exit 1
+            fi
+            code=$(grep -oE "exited with code [0-9]+" "$log" | grep -oE "[0-9]+$" || true)
+            if [ -n "$code" ] && [ "$code" != "0" ]; then
+              echo "FAIL: $label exited with code $code (no signal):"
+              tail -20 "$log"
+              exit 1
+            fi
+          }
           # Attempt 5 is DIAGNOSTIC: --verbose on BOTH CLIs (engine
           # log level 3 + SIP trace) so the logs show exactly where
           # the INVITE dies. The default level 0 hid every WARN in
@@ -217,13 +250,13 @@ jobs:
           # --video: "[ERR] --video needs a build with SOFTSTUDIO_VIDEO").
           VIDEO_FLAG=""
           [ "${SS_VIDEO:-on}" = "on" ] && VIDEO_FLAG="--video"
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off $VIDEO_FLAG --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-callee.log" 2>&1 &
+          cli_gdb "$SOFTSTUDIO_WORK/cli-callee.log" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off $VIDEO_FLAG --answer --timeout 30 --duration 10 --verbose &
           CALLEE_PID=$!
           sleep 2
-          CALLER_EXIT=0
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off $VIDEO_FLAG --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-caller.log" 2>&1 || CALLER_EXIT=$?
+          cli_gdb "$SOFTSTUDIO_WORK/cli-caller.log" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off $VIDEO_FLAG --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose
           wait $CALLEE_PID || true
-          echo "caller exit=$CALLER_EXIT"
+          check_cli_log "$SOFTSTUDIO_WORK/cli-caller.log" "two-CLI caller"
+          check_cli_log "$SOFTSTUDIO_WORK/cli-callee.log" "two-CLI callee"
           grep -E "\[RESULT\]" "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" || { echo "FAIL: no [RESULT] lines"; echo "--- SIP trace (caller TX) ---"; grep -E "^\[SIP\]" "$SOFTSTUDIO_WORK/cli-caller.log" | head -8 || true; echo "--- SIP trace (callee RX) ---"; grep -E "^\[SIP\]" "$SOFTSTUDIO_WORK/cli-callee.log" | head -8 || true; echo "--- caller (SIP/engine lines) ---"; grep -E "INVITE|Trying|Ringing|200 OK|500|486|404|call_alloc|transport|sipsess|Failed" "$SOFTSTUDIO_WORK/cli-caller.log" | tail -30 || true; echo "--- callee (SIP/engine lines) ---"; grep -E "INVITE|Trying|200 OK|500|486|404|call_alloc|transport|Incoming|answer" "$SOFTSTUDIO_WORK/cli-callee.log" | tail -30 || true; echo "--- caller tail ---"; tail -15 "$SOFTSTUDIO_WORK/cli-caller.log"; echo "--- callee tail ---"; tail -15 "$SOFTSTUDIO_WORK/cli-callee.log"; exit 1; }
           VIDEO_ON="${SS_VIDEO:-on}" python3 - "$SOFTSTUDIO_WORK/cli-caller.log" "$SOFTSTUDIO_WORK/cli-callee.log" <<'PYEOF'
           import re, sys, os
@@ -251,6 +284,32 @@ jobs:
       - name: Transcode E2E test (G.711 <-> Opus via conference bridge)
         run: |
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          # Attempt 9 (C8 teardown abort): same gdb + fail-on-abort
+          # harness as the two-CLI step — the transcode endpoints
+          # aborted in attempts 6–8 while the step stayed green
+          # (`wait ... || true` swallowed exit 134).
+          ulimit -c unlimited || true
+          cli_gdb() {
+            local log="$1"; shift
+            gdb -batch -ex "set pagination off" -ex run -ex bt \
+              -ex "thread apply all bt" --args "$CLI" "$@" \
+              > "$log" 2>&1 < /dev/null || true
+          }
+          check_cli_log() {
+            local log="$1" label="$2" code=""
+            if grep -q "Program received signal" "$log"; then
+              echo "FAIL: $label aborted — backtrace:"
+              grep -A80 "Program received signal" "$log" | head -100
+              echo "--- tail of $log ---"; tail -20 "$log"
+              exit 1
+            fi
+            code=$(grep -oE "exited with code [0-9]+" "$log" | grep -oE "[0-9]+$" || true)
+            if [ -n "$code" ] && [ "$code" != "0" ]; then
+              echo "FAIL: $label exited with code $code (no signal):"
+              tail -20 "$log"
+              exit 1
+            fi
+          }
           # Same LOCAL_IP + routable-IP pattern as the call test above
           # (the engine rejects loopback, so 127.0.0.1 can never work).
           LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
@@ -266,22 +325,22 @@ jobs:
           # answers Opus-only (48 kHz).  Both push the deterministic
           # tone and measure corr on what comes back through the
           # bridge.  AEC + RNNoise off test-only (tone distortion).
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" 2>&1 &
+          cli_gdb "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose &
           EP_PCMU_PID=$!
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-opus.log" 2>&1 &
+          cli_gdb "$SOFTSTUDIO_WORK/transcode-ep-opus.log" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose &
           EP_OPUS_PID=$!
           sleep 2
           # Bridge: two direct legs + conference.  It stays silent
           # (platform null device drives both legs' TX); it injects
           # no tone — the endpoints do, so a broken mixer cannot hide
           # behind bridge tone.
-          BRIDGE_EXIT=0
-          "$CLI" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 15 --verbose > "$SOFTSTUDIO_WORK/transcode-bridge.log" 2>&1 || BRIDGE_EXIT=$?
+          cli_gdb "$SOFTSTUDIO_WORK/transcode-bridge.log" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 15 --verbose
           wait $EP_PCMU_PID || true
           wait $EP_OPUS_PID || true
-          echo "bridge exit=$BRIDGE_EXIT"
+          check_cli_log "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "transcode PCMU endpoint"
+          check_cli_log "$SOFTSTUDIO_WORK/transcode-ep-opus.log" "transcode Opus endpoint"
+          check_cli_log "$SOFTSTUDIO_WORK/transcode-bridge.log" "transcode bridge"
           grep -E "\[TRANSCODE\]" "$SOFTSTUDIO_WORK/transcode-bridge.log" || { echo "FAIL: no [TRANSCODE] line"; tail -15 "$SOFTSTUDIO_WORK/transcode-bridge.log"; exit 1; }
-          [ "$BRIDGE_EXIT" = "0" ] || { echo "FAIL: bridge exit=$BRIDGE_EXIT"; tail -15 "$SOFTSTUDIO_WORK/transcode-bridge.log"; exit 1; }
           echo "--- full [RESULT] lines (loss/jitter/mos) ---"
           grep -h "\[RESULT\]" "$SOFTSTUDIO_WORK/transcode-ep-pcmu.log" "$SOFTSTUDIO_WORK/transcode-ep-opus.log" || true
           echo "--- per-second [AUDIO-SEG] (opus leg: lag drift vs lock-on) ---"
@@ -326,17 +385,41 @@ jobs:
             exit 0
           fi
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          # Attempt 9 (C8 teardown abort): same gdb + fail-on-abort
+          # harness as the two-CLI step.
+          ulimit -c unlimited || true
+          cli_gdb() {
+            local log="$1"; shift
+            gdb -batch -ex "set pagination off" -ex run -ex bt \
+              -ex "thread apply all bt" --args "$CLI" "$@" \
+              > "$log" 2>&1 < /dev/null || true
+          }
+          check_cli_log() {
+            local log="$1" label="$2" code=""
+            if grep -q "Program received signal" "$log"; then
+              echo "FAIL: $label aborted — backtrace:"
+              grep -A80 "Program received signal" "$log" | head -100
+              echo "--- tail of $log ---"; tail -20 "$log"
+              exit 1
+            fi
+            code=$(grep -oE "exited with code [0-9]+" "$log" | grep -oE "[0-9]+$" || true)
+            if [ -n "$code" ] && [ "$code" != "0" ]; then
+              echo "FAIL: $label exited with code $code (no signal):"
+              tail -20 "$log"
+              exit 1
+            fi
+          }
           LOCAL_IP=$(python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('8.8.8.8', 53)); print(s.getsockname()[0])")
           echo "vp9-test local IP: $LOCAL_IP"
           [ -n "$LOCAL_IP" ] || { echo "FAIL: could not determine local IP"; exit 1; }
           case "$LOCAL_IP" in 127.*) echo "FAIL: local IP is loopback ($LOCAL_IP)"; exit 1;; esac
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15080 --no-register --external-audio --aec-off --video --video-codec vp9 --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-callee.log" 2>&1 &
+          cli_gdb "$SOFTSTUDIO_WORK/vp9-callee.log" --user "sip:alice@${LOCAL_IP}" --port 15080 --no-register --external-audio --aec-off --video --video-codec vp9 --answer --timeout 30 --duration 10 --verbose &
           CALLEE_PID=$!
           sleep 2
-          CALLER_EXIT=0
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15082 --no-register --external-audio --aec-off --video --video-codec vp9 --call "sip:alice@${LOCAL_IP}:15080" --dtmf 123 --chat "hello vp9" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-caller.log" 2>&1 || CALLER_EXIT=$?
+          cli_gdb "$SOFTSTUDIO_WORK/vp9-caller.log" --user "sip:bob@${LOCAL_IP}" --port 15082 --no-register --external-audio --aec-off --video --video-codec vp9 --call "sip:alice@${LOCAL_IP}:15080" --dtmf 123 --chat "hello vp9" --timeout 30 --duration 10 --verbose
           wait $CALLEE_PID || true
-          echo "caller exit=$CALLER_EXIT"
+          check_cli_log "$SOFTSTUDIO_WORK/vp9-caller.log" "VP9 caller"
+          check_cli_log "$SOFTSTUDIO_WORK/vp9-callee.log" "VP9 callee"
           grep -E "\[RESULT\]" "$SOFTSTUDIO_WORK/vp9-caller.log" "$SOFTSTUDIO_WORK/vp9-callee.log" || { echo "FAIL: no [RESULT] lines"; echo "--- caller tail ---"; tail -15 "$SOFTSTUDIO_WORK/vp9-caller.log"; echo "--- callee tail ---"; tail -15 "$SOFTSTUDIO_WORK/vp9-callee.log"; exit 1; }
           python3 - "$SOFTSTUDIO_WORK/vp9-caller.log" "$SOFTSTUDIO_WORK/vp9-callee.log" <<'PYEOF'
           import re, sys
@@ -370,6 +453,20 @@ jobs:
                   print(f"FAIL {path}: negotiated video codec is {vcodec}, not VP9"); ok = False
           sys.exit(0 if ok else 1)
           PYEOF
+      - name: Fail on any CLI abort (attempt-9 guard)
+        run: |
+          # Belt-and-braces for the C8 teardown abort: ANY CLI log in
+          # this job showing a caught signal fails the job, even in a
+          # step whose own checks did not wrap that process (APM
+          # proof, listener probe).  The per-step check_cli_log calls
+          # above are the primary gate; this one must never be the
+          # only thing standing between an abort and a green run.
+          if grep -l "Program received signal" "$SOFTSTUDIO_WORK"/*.log 2>/dev/null; then
+            echo "FAIL: a CLI process was killed by a signal in this job:"
+            grep -H "Program received signal" "$SOFTSTUDIO_WORK"/*.log
+            exit 1
+          fi
+          echo "No CLI process was killed by a signal in this job"
       - name: Measured voice numbers
         run: |
           echo "--- unit tests ---"

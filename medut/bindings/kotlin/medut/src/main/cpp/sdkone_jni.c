@@ -537,6 +537,13 @@ static void fill_raw_config(JNIEnv *env, jobject o, const medut_config_t *c)
 	SET_Z(o, c, dns_srv_failover);
 	SET_I(o, c, sip_timer_b_ms);
 	SET_I(o, c, sip_timer_f_ms);
+	/* v15 (L2-F1 residual): session_expires_s / session_min_se_s are
+	 * still copied here ONLY so CDefaults reports the C defaults
+	 * (1800/90) — the engine never reads them (no RFC 4028 refresher
+	 * exists; fill_config already drops them).  session_timer_enabled
+	 * IS read: its only consumer is the 120 s unanswered-incoming-call
+	 * timeout (media/config.c).  The Kotlin side marks all three
+	 * @Deprecated; see SdkOneConfig.kt. */
 	SET_Z(o, c, session_timer_enabled);
 	SET_I(o, c, session_expires_s);
 	SET_I(o, c, session_min_se_s);
