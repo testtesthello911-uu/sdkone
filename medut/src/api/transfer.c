@@ -162,9 +162,12 @@ static void transfer_accept_fn(void *arg)
 
 		/* Drop the wrapper only if it is still ours to drop.  Dialling
 		 * reports the call as outgoing before it can fail, and any event
-		 * that ends the call hands the wrapper's last reference to the
-		 * queued event (event.c, deref_after_deliver) after unregistering
-		 * it.  Dereffing again here would be a double free. */
+		 * that ends the call gives the queued event its OWN reference
+		 * on the wrapper (event.c, deref_after_deliver, C8) while the
+		 * wrapper stays registered until shutdown.  So a wrapper
+		 * whose engine call already ended is owned by the close path
+		 * (find() no longer matches it) — dereffing again here
+		 * would be a double free. */
 		if (bsdk_call_find(call2) == new_lc) {
 			bsdk_call_unregister(new_lc);
 			new_lc->ec = NULL;

@@ -777,6 +777,15 @@ void medut_shutdown(void)
 	bsdk_log_close();
 
 	BSDK_TRACE("[bsdk] shutdown: call/tap reset\n");
+	/* C8: the account-loop UA teardown posts "User-Agent deleted"
+	 * close events (call_api.c mdt_ua_calls_close) AFTER the first
+	 * bsdk_event_close() drained the queue and joined the event
+	 * thread.  Drain those now — each holds a reference on its
+	 * wrapper via deref_after_deliver — so global_reset below drops
+	 * the final reference exactly once.  bsdk_event_close() is
+	 * idempotent here (thread already joined; mdt_events_stop() is
+	 * a no-op). */
+	bsdk_event_close();
 	bsdk_call_global_reset();
 	bsdk_tap_global_reset();
 

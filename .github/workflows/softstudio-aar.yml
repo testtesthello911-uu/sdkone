@@ -219,9 +219,9 @@ jobs:
           }
           check_cli_log() {
             local log="$1" label="$2" code=""
-            if grep -q "Program received signal" "$log"; then
+            if grep -qE "received signal SIG" "$log"; then
               echo "FAIL: $label aborted — backtrace:"
-              grep -A80 "Program received signal" "$log" | head -100
+              grep -A80 -E "received signal SIG" "$log" | head -100
               echo "--- tail of $log ---"; tail -20 "$log"
               exit 1
             fi
@@ -238,7 +238,12 @@ jobs:
             # Require one of the two lines (wording verified on
             # local gdb: clean -> "exited normally", non-zero ->
             # "exited with code N"; on a signal gdb stops before
-            # any inferior-exit line, already caught above).
+            # any inferior-exit line, already caught above.
+            # Attempt 12: the signal branch matches "received
+            # signal SIG" (not just "Program received signal") —
+            # multi-thread gdb prints 'Thread N "..." received
+            # signal SIGABRT, Aborted.' and attempt 11 missed it,
+            # misreporting the abort as "harness broken".
             if ! grep -qE "exited normally|exited with code" "$log"; then
               echo "FAIL: $label has no gdb inferior-exit line — harness broken (gdb never ran?):"
               tail -20 "$log"
@@ -351,9 +356,9 @@ jobs:
           }
           check_cli_log() {
             local log="$1" label="$2" code=""
-            if grep -q "Program received signal" "$log"; then
+            if grep -qE "received signal SIG" "$log"; then
               echo "FAIL: $label aborted — backtrace:"
-              grep -A80 "Program received signal" "$log" | head -100
+              grep -A80 -E "received signal SIG" "$log" | head -100
               echo "--- tail of $log ---"; tail -20 "$log"
               exit 1
             fi
@@ -370,7 +375,12 @@ jobs:
             # Require one of the two lines (wording verified on
             # local gdb: clean -> "exited normally", non-zero ->
             # "exited with code N"; on a signal gdb stops before
-            # any inferior-exit line, already caught above).
+            # any inferior-exit line, already caught above.
+            # Attempt 12: the signal branch matches "received
+            # signal SIG" (not just "Program received signal") —
+            # multi-thread gdb prints 'Thread N "..." received
+            # signal SIGABRT, Aborted.' and attempt 11 missed it,
+            # misreporting the abort as "harness broken".
             if ! grep -qE "exited normally|exited with code" "$log"; then
               echo "FAIL: $label has no gdb inferior-exit line — harness broken (gdb never ran?):"
               tail -20 "$log"
@@ -496,9 +506,9 @@ jobs:
           }
           check_cli_log() {
             local log="$1" label="$2" code=""
-            if grep -q "Program received signal" "$log"; then
+            if grep -qE "received signal SIG" "$log"; then
               echo "FAIL: $label aborted — backtrace:"
-              grep -A80 "Program received signal" "$log" | head -100
+              grep -A80 -E "received signal SIG" "$log" | head -100
               echo "--- tail of $log ---"; tail -20 "$log"
               exit 1
             fi
@@ -515,7 +525,12 @@ jobs:
             # Require one of the two lines (wording verified on
             # local gdb: clean -> "exited normally", non-zero ->
             # "exited with code N"; on a signal gdb stops before
-            # any inferior-exit line, already caught above).
+            # any inferior-exit line, already caught above.
+            # Attempt 12: the signal branch matches "received
+            # signal SIG" (not just "Program received signal") —
+            # multi-thread gdb prints 'Thread N "..." received
+            # signal SIGABRT, Aborted.' and attempt 11 missed it,
+            # misreporting the abort as "harness broken".
             if ! grep -qE "exited normally|exited with code" "$log"; then
               echo "FAIL: $label has no gdb inferior-exit line — harness broken (gdb never ran?):"
               tail -20 "$log"
@@ -601,9 +616,9 @@ jobs:
           # proof, listener probe).  The per-step check_cli_log calls
           # above are the primary gate; this one must never be the
           # only thing standing between an abort and a green run.
-          if grep -l "Program received signal" "$SOFTSTUDIO_WORK"/*.log 2>/dev/null; then
+          if grep -lE "received signal SIG" "$SOFTSTUDIO_WORK"/*.log 2>/dev/null; then
             echo "FAIL: a CLI process was killed by a signal in this job:"
-            grep -H "Program received signal" "$SOFTSTUDIO_WORK"/*.log
+            grep -H -E "received signal SIG" "$SOFTSTUDIO_WORK"/*.log
             exit 1
           fi
           echo "No CLI process was killed by a signal in this job"

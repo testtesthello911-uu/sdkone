@@ -674,7 +674,14 @@ void bsdk_ev_call_closed(struct medut_call *lc,
 		bsdk_stats_collect_final(lc);  /* must be before ec = NULL */
 		lc->state = ev.u.call_state.state;
 		lc->ec    = NULL; /* the engine will free the call */
-		bsdk_call_unregister(lc);
+		/* C8: do NOT unregister here.  The wrapper stays in s_calls
+		 * until bsdk_call_global_reset() at the end of
+		 * medut_shutdown() releases the app's reference (every
+		 * s_calls consumer already treats ec == NULL as a dead call:
+		 * find matches by ec, the foreach visitors guard on ec or
+		 * state).  Unregistering here left the wrapper reachable
+		 * only through the event's deref_after_deliver, so the app's
+		 * handle could be freed out from under it. */
 	}
 
 	struct medut_queued_event *qev = bsdk_qev_alloc();
@@ -713,8 +720,18 @@ void bsdk_ev_call_closed(struct medut_call *lc,
 			str_ncpy(qev->buf, reason, sizeof(qev->buf));
 			qev->ev.u.call_state.reason = qev->buf;
 		}
-		/* Transfer ownership of lc to the event; freed after callback. */
-		qev->deref_after_deliver = lc;
+		/* C8 (teardown abort): the event takes its OWN reference on
+		 * the wrapper — as the SDP-clone path already does — NOT the
+		 * app's.  The old bare assignment stole the app's only
+		 * reference: the event thread then freed the 17 KB wrapper
+		 * while the app still held the handle, and the app's next
+		 * hangup/get_stats posted an async dispatch carrying the
+		 * dangling wrapper, which the re thread freed a second time
+		 * inside dispatch_mq_handler during medut_shutdown()
+		 * ("double free or corruption (!prev)", attempt-11 OFF
+		 * backtrace).  The app's reference is released by
+		 * bsdk_call_global_reset() at shutdown. */
+		qev->deref_after_deliver = mem_ref(lc);
 		bsdk_event_post_qev(qev);
 	}
 }
