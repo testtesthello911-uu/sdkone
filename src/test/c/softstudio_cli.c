@@ -86,6 +86,8 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
+#include <execinfo.h>
 #include "medut.h"
 
 /* Internal engine API (host test only — the same pattern the JNI
@@ -1214,6 +1216,48 @@ static int ss_cli_selftest_corr(void)
 
 /* ── Main ──────────────────────────────────────────────────────────────── */
 
+/* Attempt 11 (C8 teardown abort): the abort reproduced WITHOUT gdb in
+ * attempt 10 (OFF two-CLI caller, exit 134, "double free or corruption
+ * (!prev)" right after [RESULT] PASS) while every gdb-wrapped CLI
+ * exited cleanly — gdb masks the race, and no core file was left
+ * behind, so there is still no backtrace.  This handler prints one
+ * from inside the process when SIGABRT fires: backtrace_symbols_fd()
+ * writes straight to the fd without touching the (possibly corrupted)
+ * heap, and -rdynamic (build_host_jni.sh, CLI link only) makes the
+ * frames name functions.  The handler then restores the default
+ * disposition and re-raises, so the exit stays 134 and the CI
+ * exit-code checks still fire.  Test tool only — never in the AAR. */
+static void ss_abort_bt(int sig)
+{
+	void *bt[64];
+	int n = backtrace(bt, 64);
+	const char hdr[] =
+		"\n=== SIGABRT backtrace (attempt-11 diagnostic) ===\n";
+	(void)!write(STDERR_FILENO, hdr, sizeof(hdr) - 1);
+	/* Raw frame addresses first (write() only, no allocation):
+	 * if symbol resolution below trips on the corrupted heap,
+	 * the addresses still survive for offline addr2line. */
+	for (int i = 0; i < n; i++) {
+		char buf[32];
+		int len = snprintf(buf, sizeof(buf), "#%d %p\n", i, bt[i]);
+		if (len > 0)
+			(void)!write(STDERR_FILENO, buf, (size_t)len);
+	}
+	backtrace_symbols_fd(bt, n, STDERR_FILENO);
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
+static void ss_install_abort_bt(void)
+{
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = ss_abort_bt;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	sigaction(SIGABRT, &sa, NULL);
+}
+
 int main(int argc, char *argv[])
 {
 	medut_config_t cfg;
@@ -1224,6 +1268,11 @@ int main(int argc, char *argv[])
 	int result = 1;
 	double corr = -2.0;
 	int lag = 0;
+
+	/* Attempt 11 (C8): install the SIGABRT backtrace handler FIRST,
+	 * before any engine code runs, so a teardown abort prints the
+	 * exact free site instead of dying silent. */
+	ss_install_abort_bt();
 
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--user") && i + 1 < argc)

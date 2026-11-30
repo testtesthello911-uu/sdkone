@@ -150,7 +150,12 @@ mkdir -p "${HOST_BUILD}/bin" "${HOST_BUILD}/jni"
 
 # --- host CLI -------------------------------------------------------------
 echo "==> softstudio_cli"
+# -rdynamic (attempt 11, C8 diagnostic): exports the CLI's + medut.a's
+# symbols to the dynamic table so the SIGABRT handler's
+# backtrace_symbols_fd() prints function names, not bare addresses.
+# Host test artifact only — the AAR build (NDK CMakeLists) is untouched.
 ${CC} ${CFLAGS} "${SSDEFS[@]}" "${SDK_DIR}/src/test/c/softstudio_cli.c" \
+  -rdynamic \
   -o "${HOST_BUILD}/bin/softstudio_cli" \
   -Wl,--start-group "${STATIC_LIBS[@]}" -Wl,--end-group ${SYSLIBS}
 

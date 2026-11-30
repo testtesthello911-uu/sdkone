@@ -193,8 +193,14 @@ jobs:
       - name: Two-CLI call test (audio + video + DTMF + chat, corr >= 0.85)
         run: |
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
-          # Attempt 10 (C8 teardown abort): every CLI runs under gdb so
+          # Attempt 11 (C8 teardown abort): every CLI runs under gdb so
           # a SIGABRT at teardown leaves a backtrace in its log, and
+          # Attempt 10 REPRODUCED the abort (OFF two-CLI caller, exit
+          # 134, "double free or corruption (!prev)" right after
+          # [RESULT] PASS) while every gdb-wrapped CLI exited cleanly
+          # — gdb masks the race and no core file was left, so this
+          # run adds an in-process SIGABRT backtrace (softstudio_cli.c,
+          # -rdynamic) + MALLOC_CHECK_=3 on the no-gdb passes.
           # ANY abort / non-zero exit FAILS the step.  Attempts 6–8
           # aborted 1–2 CLI processes per run AFTER [RESULT] PASS
           # (exit 134) while the job stayed green: the caller exit
@@ -295,7 +301,7 @@ jobs:
                   print(f"FAIL {path}: video_rx {video_rx} < 30"); ok = False
           sys.exit(0 if ok else 1)
           PYEOF
-          # Attempt 10 (C8): SECOND pass WITHOUT gdb — natural timing.
+          # Attempt 11 (C8): SECOND pass WITHOUT gdb — natural timing.
           # Attempt 9 (all-gdb) saw zero aborts in 2 runs, after
           # attempts 6–8 aborted 1–2 CLI processes per run WITHOUT
           # gdb — so gdb's ptrace may be masking the teardown race.
@@ -307,10 +313,10 @@ jobs:
           # audio (corr / MOS / DTMF / chat).
           echo "--- attempt-10 no-gdb pass: two-CLI ---"
           CALLER_EXIT=0; CALLEE_EXIT=0
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off $VIDEO_FLAG --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-callee-nogdb.log" 2>&1 &
+          MALLOC_CHECK_=3 "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15060 --no-register --external-audio --aec-off $VIDEO_FLAG --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-callee-nogdb.log" 2>&1 &
           CALLEE_PID=$!
           sleep 2
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off $VIDEO_FLAG --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-caller-nogdb.log" 2>&1 || CALLER_EXIT=$?
+          MALLOC_CHECK_=3 "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15062 --no-register --external-audio --aec-off $VIDEO_FLAG --call "sip:alice@${LOCAL_IP}:15060" --dtmf 123 --chat "hello from SoftStudio" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/cli-caller-nogdb.log" 2>&1 || CALLER_EXIT=$?
           wait $CALLEE_PID || CALLEE_EXIT=$?
           echo "no-gdb two-CLI exits: caller=$CALLER_EXIT callee=$CALLEE_EXIT"
           if [ "$CALLER_EXIT" != "0" ] || [ "$CALLEE_EXIT" != "0" ]; then
@@ -322,6 +328,8 @@ jobs:
               echo "--- backtrace from core $c ---"
               gdb -batch -ex bt -ex "thread apply all bt" "$CLI" "$c" 2>&1 | head -80 || true
             done
+            echo "--- SIGABRT backtrace marker check ---"
+            grep -h -A40 "SIGABRT backtrace" "$SOFTSTUDIO_WORK"/*-nogdb.log || echo "(no SIGABRT backtrace captured — handler did not run or produced nothing)"
             exit 1
           fi
           grep -q "result=PASS" "$SOFTSTUDIO_WORK/cli-caller-nogdb.log" || { echo "FAIL: no-gdb caller has no PASS [RESULT]"; exit 1; }
@@ -435,18 +443,18 @@ jobs:
               print(f"bridge: codec1={m.group(1)} codec2={m.group(2)} members={m.group(3)}")
           sys.exit(0 if ok else 1)
           PYEOF
-          # Attempt 10 (C8): no-gdb second pass for the transcode
+          # Attempt 11 (C8): no-gdb second pass for the transcode
           # legs — same reasoning as the two-CLI pass above (attempt 9
           # saw zero aborts under gdb; attempts 6–8 aborted the
           # transcode endpoints without gdb).
           echo "--- attempt-10 no-gdb pass: transcode ---"
           EP_PCMU_EXIT=0; EP_OPUS_EXIT=0; BRIDGE_EXIT=0
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-pcmu-nogdb.log" 2>&1 &
+          MALLOC_CHECK_=3 "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15070 --no-register --external-audio --aec-off --rnnoise-off --codec pcmu --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-pcmu-nogdb.log" 2>&1 &
           EP_PCMU_PID=$!
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-opus-nogdb.log" 2>&1 &
+          MALLOC_CHECK_=3 "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15072 --no-register --external-audio --aec-off --rnnoise-off --codec opus --answer --timeout 30 --duration 15 --corr-skip-secs 7 --verbose > "$SOFTSTUDIO_WORK/transcode-ep-opus-nogdb.log" 2>&1 &
           EP_OPUS_PID=$!
           sleep 2
-          "$CLI" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 15 --verbose > "$SOFTSTUDIO_WORK/transcode-bridge-nogdb.log" 2>&1 || BRIDGE_EXIT=$?
+          MALLOC_CHECK_=3 "$CLI" --user "sip:bridge@${LOCAL_IP}" --port 15074 --no-register --aec-off --rnnoise-off --call "sip:alice@${LOCAL_IP}:15070" --call2 "sip:bob@${LOCAL_IP}:15072" --conf --timeout 30 --duration 15 --verbose > "$SOFTSTUDIO_WORK/transcode-bridge-nogdb.log" 2>&1 || BRIDGE_EXIT=$?
           wait $EP_PCMU_PID || EP_PCMU_EXIT=$?
           wait $EP_OPUS_PID || EP_OPUS_EXIT=$?
           echo "no-gdb transcode exits: pcmu=$EP_PCMU_EXIT opus=$EP_OPUS_EXIT bridge=$BRIDGE_EXIT"
@@ -460,6 +468,8 @@ jobs:
               echo "--- backtrace from core $c ---"
               gdb -batch -ex bt -ex "thread apply all bt" "$CLI" "$c" 2>&1 | head -80 || true
             done
+            echo "--- SIGABRT backtrace marker check ---"
+            grep -h -A40 "SIGABRT backtrace" "$SOFTSTUDIO_WORK"/*-nogdb.log || echo "(no SIGABRT backtrace captured — handler did not run or produced nothing)"
             exit 1
           fi
           grep -q "result=PASS" "$SOFTSTUDIO_WORK/transcode-ep-pcmu-nogdb.log" || { echo "FAIL: no-gdb transcode PCMU endpoint has no PASS [RESULT]"; exit 1; }
@@ -557,14 +567,14 @@ jobs:
                   print(f"FAIL {path}: negotiated video codec is {vcodec}, not VP9"); ok = False
           sys.exit(0 if ok else 1)
           PYEOF
-          # Attempt 10 (C8): no-gdb second pass for VP9 — same
+          # Attempt 11 (C8): no-gdb second pass for VP9 — same
           # reasoning as the two-CLI pass above.
           echo "--- attempt-10 no-gdb pass: VP9 ---"
           CALLER_EXIT=0; CALLEE_EXIT=0
-          "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15080 --no-register --external-audio --aec-off --video --video-codec vp9 --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-callee-nogdb.log" 2>&1 &
+          MALLOC_CHECK_=3 "$CLI" --user "sip:alice@${LOCAL_IP}" --port 15080 --no-register --external-audio --aec-off --video --video-codec vp9 --answer --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-callee-nogdb.log" 2>&1 &
           CALLEE_PID=$!
           sleep 2
-          "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15082 --no-register --external-audio --aec-off --video --video-codec vp9 --call "sip:alice@${LOCAL_IP}:15080" --dtmf 123 --chat "hello vp9" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-caller-nogdb.log" 2>&1 || CALLER_EXIT=$?
+          MALLOC_CHECK_=3 "$CLI" --user "sip:bob@${LOCAL_IP}" --port 15082 --no-register --external-audio --aec-off --video --video-codec vp9 --call "sip:alice@${LOCAL_IP}:15080" --dtmf 123 --chat "hello vp9" --timeout 30 --duration 10 --verbose > "$SOFTSTUDIO_WORK/vp9-caller-nogdb.log" 2>&1 || CALLER_EXIT=$?
           wait $CALLEE_PID || CALLEE_EXIT=$?
           echo "no-gdb VP9 exits: caller=$CALLER_EXIT callee=$CALLEE_EXIT"
           if [ "$CALLER_EXIT" != "0" ] || [ "$CALLEE_EXIT" != "0" ]; then
@@ -576,12 +586,14 @@ jobs:
               echo "--- backtrace from core $c ---"
               gdb -batch -ex bt -ex "thread apply all bt" "$CLI" "$c" 2>&1 | head -80 || true
             done
+            echo "--- SIGABRT backtrace marker check ---"
+            grep -h -A40 "SIGABRT backtrace" "$SOFTSTUDIO_WORK"/*-nogdb.log || echo "(no SIGABRT backtrace captured — handler did not run or produced nothing)"
             exit 1
           fi
           grep -q "result=PASS" "$SOFTSTUDIO_WORK/vp9-caller-nogdb.log" || { echo "FAIL: no-gdb VP9 caller has no PASS [RESULT]"; exit 1; }
           grep -q "result=PASS" "$SOFTSTUDIO_WORK/vp9-callee-nogdb.log" || { echo "FAIL: no-gdb VP9 callee has no PASS [RESULT]"; exit 1; }
           echo "OK: no-gdb VP9 pass clean (both exits 0, both PASS)"
-      - name: Fail on any CLI abort (attempt-10 guard)
+      - name: Fail on any CLI abort (attempt-11 guard)
         run: |
           # Belt-and-braces for the C8 teardown abort: ANY CLI log in
           # this job showing a caught signal fails the job, even in a
@@ -595,7 +607,7 @@ jobs:
             exit 1
           fi
           echo "No CLI process was killed by a signal in this job"
-      - name: Upload CLI logs on failure (attempt-10 diagnostic)
+      - name: Upload CLI logs on failure (attempt-11 diagnostic)
         if: failure()
         uses: actions/upload-artifact@v4
         with:
