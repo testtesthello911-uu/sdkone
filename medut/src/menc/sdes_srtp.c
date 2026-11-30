@@ -504,7 +504,7 @@ static int media_alloc(struct mdt_menc_media **stp, struct mdt_menc_sess *sess,
 		 * sdp_media_rformat() returns NULL, the audio never
 		 * starts, the SDP event reports codec=—, no RTP flows,
 		 * and the call sits ESTABLISHED in total silence
-		 * (Soft Call One v1.0, amarip 123: 4 calls, no sound).
+		 * (Soft Call One v1.0, test number 123: 4 calls, no sound).
 		 * The packet handlers pass plain RTP through when no
 		 * crypto was negotiated (use_srtp stays false), so the
 		 * downgrade is safe; the offer itself is unchanged

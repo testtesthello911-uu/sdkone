@@ -424,7 +424,7 @@ static const char *fill_audio_stats(medut_ev_media_stats_t *s,
 		 * simplified formula reads its vacuous ceiling (4.41 for
 		 * Opus) from zero loss and zero jitter — a call that never
 		 * carried audio reports a perfect score (Soft Call One
-		 * v1.0, amarip 123: MOS 4.41 with Jitter —, Loss —,
+		 * v1.0, test number 123: MOS 4.41 with Jitter —, Loss —,
 		 * RTT —).  0 means "not measured"; the Report shows —. */
 		if (s->packets_sent == 0 && s->packets_received == 0) {
 			s->mos_lq = 0.f;

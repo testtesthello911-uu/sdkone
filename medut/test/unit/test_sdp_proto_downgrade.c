@@ -3,7 +3,7 @@
  *
  * Pins the Soft Call One v1.0 no-audio defect (2026-11-29): our SDES
  * offer is RTP/SAVP ("srtp-mand").  A peer that does not do SRTP
- * (amarip's 123 IVR) answers RTP/AVP.  libre's sdp_decode() compares
+ * (a test 123 IVR) answers RTP/AVP.  libre's sdp_decode() compares
  * the answer proto against the offer proto AND the media line's alt
  * protos (sdp_media_proto_cmp, re/src/sdp/media.c); on a mismatch it
  * stores the answer proto in m->uproto and zeroes the remote port
