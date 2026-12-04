@@ -3,6 +3,13 @@
  * Thin dispatch wrappers over ss_conf.c (src/media), following the
  * medut_call_hold pattern in api/call.c (bsdk_dispatch_sync onto
  * re_main).  The conference handle is the internal struct medut_conf.
+ *
+ * When SOFTSTUDIO_CONFERENCE is off, ss_conf.c compiles to an empty
+ * TU and the ss_conf_* symbols do not exist, so every entry point
+ * here returns ENOTSUP instead of calling them (the api/message.c
+ * pattern).  Without the guards, any program linking medut.a failed
+ * with undefined references in a conference-off build (diagnosed
+ * 2026-12-05; the shipped defaults have conference off).
  */
 
 #include <stdbool.h>
@@ -18,8 +25,12 @@ int medut_conference_create(medut_conf_handle_t *confp)
 	if (!confp)
 		return MEDUT_ERR_INVAL;
 
+#ifdef SOFTSTUDIO_CONFERENCE
 	/* ss_conf_create only touches the global list; no dispatch needed. */
 	return ss_conf_create(confp);
+#else
+	return ENOTSUP;  /* conference is off in this build — see ss_conf.c */
+#endif
 }
 
 
@@ -28,8 +39,12 @@ int medut_conference_destroy(medut_conf_handle_t conf)
 	if (!conf)
 		return MEDUT_ERR_INVAL;
 
+#ifdef SOFTSTUDIO_CONFERENCE
 	ss_conf_destroy(conf);
 	return 0;
+#else
+	return ENOTSUP;  /* no conference can exist in this build */
+#endif
 }
 
 
@@ -56,7 +71,11 @@ static void conf_add_fn(void *arg)
 		return;
 	}
 
+#ifdef SOFTSTUDIO_CONFERENCE
 	ctx->result = ss_conf_add_call(ctx->conf, au);
+#else
+	ctx->result = ENOTSUP;  /* conference is off in this build */
+#endif
 }
 
 
@@ -93,7 +112,11 @@ static void conf_remove_fn(void *arg)
 		return;
 	}
 
+#ifdef SOFTSTUDIO_CONFERENCE
 	ctx->result = ss_conf_remove_call(ctx->conf, au);
+#else
+	ctx->result = ENOTSUP;  /* conference is off in this build */
+#endif
 }
 
 
@@ -119,5 +142,9 @@ uint32_t medut_conference_member_count(medut_conf_handle_t conf)
 	if (!conf)
 		return 0;
 
+#ifdef SOFTSTUDIO_CONFERENCE
 	return ss_conf_member_count(conf);
+#else
+	return 0;  /* no conference can exist in this build */
+#endif
 }
