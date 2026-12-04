@@ -390,7 +390,11 @@ void medut_set_transcode(bool enable)
  * only measures, so off is a pass-through with isVoiceActive false. */
 static void set_vad_fn(void *arg)
 {
+#ifdef SOFTSTUDIO_VAD
 	ss_vad_set_enabled(*(bool *)arg);
+#else
+	(void)arg;  /* VAD not in this build: the setter is a no-op */
+#endif
 }
 
 void medut_set_vad(bool enable)
