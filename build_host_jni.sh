@@ -177,6 +177,20 @@ for _t in watch_test rnnoise_test runtime_control_test codec_test apm_test video
           conf_test vad_test mbuf_presz_test adapt_test transcode_test jbuf_wrap_test dns_pin_test latency_test offer_test; do
   _src="${SDK_DIR}/src/test/c/${_t}.c"
   [[ -f "${_src}" ]] || { echo "SKIP ${_t} (no ${_src})"; continue; }
+  # Feature-off skips: conf_test drives ss_conf_filter and vad_test
+  # drives ss_vad_* directly; with the feature off those symbols are
+  # not declared/compiled at all, so the test cannot even build.
+  # There is nothing to test in an OFF build (same precedent as the
+  # workflow's VP9 step skipping video-off builds).  The workflow's
+  # unit-test step skips the absent binaries the same way.
+  if [[ "${_t}" == "conf_test" && "${SS_CONFERENCE:-on}" != "on" ]]; then
+    echo "SKIP conf_test (SS_CONFERENCE=off — conference not in this build)"
+    continue
+  fi
+  if [[ "${_t}" == "vad_test" && "${SS_VAD:-on}" != "on" ]]; then
+    echo "SKIP vad_test (SS_VAD=off — VAD not in this build)"
+    continue
+  fi
   echo "==> ${_t}"
   # watch_test drives the watcher, whose implementation is
   # src/main/cpp/ss_watch.c (not in medut.a — it is a JNI-layer file).
