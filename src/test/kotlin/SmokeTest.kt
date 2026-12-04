@@ -81,22 +81,31 @@ fun main() {
 
     // Conference (v14, L1-A1): create/destroy/memberCount need no
     // engine; add/remove with a fake (handle 0) call must throw,
-    // never crash; close() is idempotent.
-    run {
-        val conf = Conference.create()
-        check("conf.create_empty", conf.memberCount() == 0)
-        val fake = Call(0L, 0L, null, CallState.RINGING, false, "sip:fake@invalid", null)
-        check("conf.fake_addCall_throws",
-            runCatching { conf.addCall(fake) }.exceptionOrNull() is SdkOneException)
-        check("conf.fake_removeCall_throws",
-            runCatching { conf.removeCall(fake) }.exceptionOrNull() is SdkOneException)
-        check("conf.still_empty", conf.memberCount() == 0)
-        conf.close()
-        conf.close()
-        check("conf.closed_memberCount_throws",
-            runCatching { conf.memberCount() }.exceptionOrNull() is SdkOneException)
-        check("conf.closed_addCall_throws",
-            runCatching { conf.addCall(fake) }.exceptionOrNull() is SdkOneException)
+    // never crash; close() is idempotent.  In a conference-OFF build
+    // create() itself must fail closed with SdkOneException (the
+    // engine returns ENOTSUP) — assert that instead of the lifecycle
+    // (run 47412753971: the unconditional create() crashed the
+    // SmokeTest in the shipped conference=off build).
+    if (map["conference"] == 1) {
+        run {
+            val conf = Conference.create()
+            check("conf.create_empty", conf.memberCount() == 0)
+            val fake = Call(0L, 0L, null, CallState.RINGING, false, "sip:fake@invalid", null)
+            check("conf.fake_addCall_throws",
+                runCatching { conf.addCall(fake) }.exceptionOrNull() is SdkOneException)
+            check("conf.fake_removeCall_throws",
+                runCatching { conf.removeCall(fake) }.exceptionOrNull() is SdkOneException)
+            check("conf.still_empty", conf.memberCount() == 0)
+            conf.close()
+            conf.close()
+            check("conf.closed_memberCount_throws",
+                runCatching { conf.memberCount() }.exceptionOrNull() is SdkOneException)
+            check("conf.closed_addCall_throws",
+                runCatching { conf.addCall(fake) }.exceptionOrNull() is SdkOneException)
+        }
+    } else {
+        check("conf.off_create_throws",
+            runCatching { Conference.create() }.exceptionOrNull() is SdkOneException)
     }
 
     // Video API, no engine (a fake Call with handle 0: every read
