@@ -23,10 +23,16 @@
 import com.softstudio.sdkone.Call
 import com.softstudio.sdkone.CallState
 import com.softstudio.sdkone.Conference
+import com.softstudio.sdkone.IceServer
 import com.softstudio.sdkone.JitterBufferType
+import com.softstudio.sdkone.MediaEncryption
+import com.softstudio.sdkone.SdkOneConfig
 import com.softstudio.sdkone.SdkOneEvent
 import com.softstudio.sdkone.SdkOneException
 import com.softstudio.sdkone.SdkOneSettings
+import com.softstudio.sdkone.SdkSettings
+import com.softstudio.sdkone.SettingsBackend
+import com.softstudio.sdkone.SettingsCore
 import com.softstudio.sdkone.SoftStudio
 import com.softstudio.sdkone.internal.Native
 
@@ -137,17 +143,19 @@ fun main() {
         SdkOneSettings.backend = recording
         try {
             SdkOneSettings.applyAutoBest()
-            val wantOrder = listOf("rnnoise", "ice", "stun", "dns", "adaptive",
+            // De-baked: the preset applies toggles only — no STUN call
+            // at all (there is no SDK default server anymore).
+            val wantOrder = listOf("rnnoise", "ice", "dns", "adaptive",
                 "aec", "ns", "agc", "jbuf")
             println("  autoBest calls=$calls state=$state")
             check("settings.autobest_order", calls == wantOrder)
             val wantState = mapOf<String, Any?>(
                 "rnnoise" to true, "ice" to true,
-                "stun" to SdkOneSettings.DEFAULT_STUN_SERVER,
                 "dns" to true, "adaptive" to true, "aec" to true,
                 "ns" to true, "agc" to true,
                 "jbuf" to JitterBufferType.ADAPTIVE)
             check("settings.autobest_state", state == wantState)
+            check("settings.autobest_no_baked_stun", !state.containsKey("stun"))
             // Individual setters delegate to the same backend.
             calls.clear()
             SdkOneSettings.setRnnoise(false)
@@ -157,6 +165,110 @@ fun main() {
                     state["rnnoise"] == false && state["stun"] == null)
         } finally {
             SdkOneSettings.backend = prev
+        }
+    }
+
+    // SdkSettings / SettingsCore — the unified applySettings contract,
+    // driven with a recording fake backend (no engine): validation
+    // rejects (never clamps, nothing applied), apply-while-stopped
+    // records pending, the pending T1 values must match the start
+    // config, and a T1 change while running is rejected.
+    run {
+        val calls = mutableListOf<String>()
+        var running = false
+        val fake = object : SettingsBackend {
+            override val isRunning: Boolean get() = running
+            override fun setOutboundProxy(proxy: String?) { calls += "proxy=$proxy" }
+            override fun setStunServer(server: String?) { calls += "stun=$server" }
+            override fun setTurnServer(server: IceServer?) { calls += "turn=${server?.url}" }
+            override fun setIceEnabled(on: Boolean) { calls += "ice=$on" }
+            override fun setDnsSrvFailover(on: Boolean) { calls += "srv=$on" }
+            override fun setKeepaliveIntervalMs(ms: Int) { calls += "ka=$ms" }
+            override fun setMediaEncryption(mode: MediaEncryption) { calls += "enc=$mode" }
+            override fun setDnsServers(servers: List<String>) { calls += "dns=$servers" }
+            override fun setPreferIpv6(prefer: Boolean) { calls += "ipv6=$prefer" }
+            override fun setRtpPortRange(min: Int, max: Int) { calls += "rtp=$min-$max" }
+        }
+        val prevBackend = SettingsCore.backend
+        SettingsCore.backend = fake
+        try {
+            // Validation: bad values throw IllegalArgumentException.
+            check("facade.validation_stun_scheme",
+                runCatching {
+                    SettingsCore.apply(SdkSettings(stunServer = "http://x"))
+                }.exceptionOrNull() is IllegalArgumentException)
+            check("facade.validation_keepalive_range",
+                runCatching {
+                    SettingsCore.apply(SdkSettings(keepaliveIntervalMs = 500))
+                }.exceptionOrNull() is IllegalArgumentException)
+            check("facade.validation_rtp_pair",
+                runCatching {
+                    SettingsCore.apply(SdkSettings(rtpPortMin = 20000))
+                }.exceptionOrNull() is IllegalArgumentException)
+            check("facade.validation_rtp_span",
+                runCatching {
+                    SettingsCore.apply(SdkSettings(rtpPortMin = 20000, rtpPortMax = 20050))
+                }.exceptionOrNull() is IllegalArgumentException)
+
+            // Stopped: a valid apply records pending, touches nothing.
+            val pendingSettings = SdkSettings(
+                outboundProxy = "sip:proxy.example.com:5060",
+                stunServer = "stun:stun.example.com:19302",
+                turnServer = IceServer("turn:turn.example.com:3478", "u", "p"),
+                iceEnabled = true,
+                keepaliveIntervalMs = 30000,
+                srtpMode = MediaEncryption.DTLS_SRTP,
+                dnsSrvFailover = true,
+                dnsServers = listOf("1.1.1.1"),
+                rtpPortMin = 20000, rtpPortMax = 20199,
+                preferIpv6 = false,
+            )
+            SettingsCore.apply(pendingSettings)
+            check("facade.pending_no_apply_while_stopped", calls.isEmpty())
+
+            // A start config that disagrees with the pending T1 values
+            // is rejected before the stack starts.
+            check("facade.pending_mismatch_rejects",
+                runCatching {
+                    SettingsCore.checkPendingAgainst(
+                        SdkOneConfig(rtpMinPort = 30000, rtpMaxPort = 30199))
+                }.exceptionOrNull() is SdkOneException)
+
+            // Matching start: pending applies live, T1 included.
+            val startCfg = SdkOneConfig(
+                rtpMinPort = 20000, rtpMaxPort = 20199, preferIpv6 = false)
+            SettingsCore.checkPendingAgainst(startCfg)
+            running = true
+            SettingsCore.onStarted(startCfg)
+            println("  facade onStarted calls=$calls")
+            check("facade.pending_applied_on_start",
+                calls.containsAll(listOf(
+                    "proxy=sip:proxy.example.com:5060",
+                    "stun=stun:stun.example.com:19302",
+                    "turn=turn:turn.example.com:3478",
+                    "ice=true", "srv=true", "ka=30000", "enc=DTLS_SRTP",
+                    "dns=[1.1.1.1]", "rtp=20000-20199", "ipv6=false")))
+
+            // Running: a T1 change is rejected; the same T1 values with
+            // a T2 change apply fine.
+            check("facade.t1_change_running_rejects",
+                runCatching {
+                    SettingsCore.apply(SdkSettings(rtpPortMin = 30000, rtpPortMax = 30199))
+                }.exceptionOrNull() is SdkOneException)
+            check("facade.dns_change_running_rejects",
+                runCatching {
+                    SettingsCore.apply(SdkSettings(dnsServers = listOf("8.8.8.8")))
+                }.exceptionOrNull() is SdkOneException)
+            calls.clear()
+            SettingsCore.apply(SdkSettings(
+                rtpPortMin = 20000, rtpPortMax = 20199,
+                keepaliveIntervalMs = 45000))
+            check("facade.same_t1_t2_applies", calls.contains("ka=45000"))
+
+            running = false
+            SettingsCore.onStopped()
+        } finally {
+            SettingsCore.backend = prevBackend
         }
     }
 
