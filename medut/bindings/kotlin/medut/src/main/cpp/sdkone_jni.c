@@ -1971,6 +1971,47 @@ JNIEXPORT void FN(setDnsSrvFailover)(JNIEnv *env, jclass cls, jboolean on)
 	medut_set_dns_srv_failover(on);
 }
 
+/* Runtime proxy / TURN / keep-alive / SRTP / address family — global
+ * (medut.h).  A NULL proxy or TURN string clears the value. */
+JNIEXPORT void FN(setOutboundProxy)(JNIEnv *env, jclass cls, jstring proxy)
+{
+	(void)cls;
+	char *s = jstr_dup(env, proxy);
+	medut_set_outbound_proxy(s);
+	free(s);
+}
+
+JNIEXPORT void FN(setTurnServer)(JNIEnv *env, jclass cls, jstring server,
+				 jstring user, jstring pass)
+{
+	(void)cls;
+	char *s = jstr_dup(env, server);
+	char *u = jstr_dup(env, user);
+	char *p = jstr_dup(env, pass);
+	medut_set_turn_server(s, u, p);
+	free(s);
+	free(u);
+	free(p);
+}
+
+JNIEXPORT void FN(setKeepaliveIntervalMs)(JNIEnv *env, jclass cls, jint ms)
+{
+	(void)env; (void)cls;
+	medut_set_keepalive_interval_ms((uint32_t)ms);
+}
+
+JNIEXPORT jint FN(setMediaEncryption)(JNIEnv *env, jclass cls, jint mode)
+{
+	(void)env; (void)cls;
+	return medut_set_media_encryption((medut_media_enc_t)mode);
+}
+
+JNIEXPORT void FN(setPreferIpv6)(JNIEnv *env, jclass cls, jboolean prefer)
+{
+	(void)env; (void)cls;
+	medut_set_prefer_ipv6(prefer);
+}
+
 /* v14: pinned nameservers (DNS fix).  NULL clears the pin. */
 JNIEXPORT jint FN(setDnsNameservers)(JNIEnv *env, jclass cls, jstring csv)
 {
