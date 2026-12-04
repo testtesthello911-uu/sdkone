@@ -556,6 +556,121 @@ void medut_set_dns_srv_failover(bool enabled)
 	bsdk_dispatch_sync(set_dns_srv_failover_fn, &enabled);
 }
 
+/* ── Global runtime setters: proxy / TURN / keep-alive / SRTP / AF ──────
+ *
+ * Same shape as the STUN setter above: the write lands in g_bsdk.cfg on
+ * the re thread (dispatched), string values move into the deep copy the
+ * ctx owns (the config pointer follows it), and every consumer reads
+ * the config live at its own scope — outbound proxy at (re-)REGISTER,
+ * TURN at the next gather, keep-alive at the next probe arm, media_enc
+ * at the next call setup.  Nothing here touches a call already up. */
+
+typedef struct {
+	const char *proxy;  /* caller-owned; dispatch_sync blocks the caller */
+} set_proxy_ctx_t;
+
+static void set_outbound_proxy_fn(void *arg)
+{
+	set_proxy_ctx_t *ctx = arg;
+	const char *s = ctx->proxy;
+
+	mem_deref(g_bsdk.cfg_outbound_proxy);
+	g_bsdk.cfg_outbound_proxy = (s && s[0]) ? bsdk_strdup(s) : NULL;
+	g_bsdk.cfg.outbound_proxy = g_bsdk.cfg_outbound_proxy;
+	MDT_INFO("Medut: outbound proxy set to %s — applies to the next REGISTER\n",
+	         g_bsdk.cfg.outbound_proxy ? g_bsdk.cfg.outbound_proxy : "(none)");
+}
+
+void medut_set_outbound_proxy(const char *proxy)
+{
+	set_proxy_ctx_t ctx = { .proxy = proxy };
+	bsdk_dispatch_sync(set_outbound_proxy_fn, &ctx);
+}
+
+typedef struct {
+	const char *server;  /* caller-owned; dispatch_sync blocks the caller */
+	const char *user;
+	const char *pass;
+} set_turn_ctx_t;
+
+static void set_turn_server_fn(void *arg)
+{
+	set_turn_ctx_t *ctx = arg;
+	const char *s = ctx->server;
+
+	mem_deref(g_bsdk.cfg_turn_server);
+	mem_deref(g_bsdk.cfg_turn_user);
+	mem_deref(g_bsdk.cfg_turn_pass);
+	g_bsdk.cfg_turn_server = (s && s[0]) ? bsdk_strdup(s) : NULL;
+	g_bsdk.cfg_turn_user   = (g_bsdk.cfg_turn_server && ctx->user)
+	                       ? bsdk_strdup(ctx->user) : NULL;
+	g_bsdk.cfg_turn_pass   = (g_bsdk.cfg_turn_server && ctx->pass)
+	                       ? bsdk_strdup(ctx->pass) : NULL;
+	g_bsdk.cfg.turn_server = g_bsdk.cfg_turn_server;
+	g_bsdk.cfg.turn_user   = g_bsdk.cfg_turn_user;
+	g_bsdk.cfg.turn_pass   = g_bsdk.cfg_turn_pass;
+	MDT_INFO("Medut: TURN server set to %s — applies to the next gather\n",
+	         g_bsdk.cfg.turn_server ? g_bsdk.cfg.turn_server : "(none)");
+}
+
+void medut_set_turn_server(const char *server, const char *user,
+                           const char *pass)
+{
+	set_turn_ctx_t ctx = { .server = server, .user = user, .pass = pass };
+	bsdk_dispatch_sync(set_turn_server_fn, &ctx);
+}
+
+static void set_keepalive_interval_fn(void *arg)
+{
+	g_bsdk.cfg.keepalive_interval = *(uint32_t *)arg;
+	MDT_INFO("Medut: keep-alive interval set to %u ms — applies to the next probe\n",
+	         g_bsdk.cfg.keepalive_interval);
+}
+
+void medut_set_keepalive_interval_ms(uint32_t ms)
+{
+	bsdk_dispatch_sync(set_keepalive_interval_fn, &ms);
+}
+
+typedef struct {
+	medut_media_enc_t enc;
+	int               result;
+} set_media_enc_ctx_t;
+
+static void set_media_encryption_fn(void *arg)
+{
+	set_media_enc_ctx_t *ctx = arg;
+
+	if (ctx->enc < MEDUT_MEDIA_ENC_NONE || ctx->enc > MEDUT_MEDIA_ENC_DTLS_SRTP) {
+		ctx->result = EINVAL;
+		return;
+	}
+	g_bsdk.cfg.media_enc = ctx->enc;
+	ctx->result = 0;
+	MDT_INFO("Medut: media encryption set to %d — applies to the next call\n",
+	         (int)ctx->enc);
+}
+
+int medut_set_media_encryption(medut_media_enc_t enc)
+{
+	set_media_enc_ctx_t ctx = { .enc = enc, .result = 0 };
+	int err = bsdk_dispatch_sync(set_media_encryption_fn, &ctx);
+	/* Not initialized: the fn never ran — report state, not success. */
+	return err ? err : ctx.result;
+}
+
+static void set_prefer_ipv6_fn(void *arg)
+{
+	g_bsdk.cfg.prefer_ipv6 = *(bool *)arg;
+	MDT_INFO("Medut: prefer_ipv6 %s — applies to the next start\n",
+	         g_bsdk.cfg.prefer_ipv6 ? "on" : "off");
+}
+
+void medut_set_prefer_ipv6(bool prefer)
+{
+	bsdk_dispatch_sync(set_prefer_ipv6_fn, &prefer);
+}
+
 /* ── v14 nameserver pinning ──────────────────────────────────────────────── */
 
 typedef struct {
