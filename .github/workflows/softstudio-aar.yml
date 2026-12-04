@@ -10,6 +10,22 @@
 # 36 ss_* options travel as one comma-separated key=value string; CircleCI
 # takes them as 36 separate pipeline parameters and is the live track).
 #
+# SHIPPED DEFAULTS (user rule, 2026-12-04 21:09/21:15/21:17 +06): the
+# default `features` string below builds ONLY what is ON in SoftDial
+# (v531) — the features behind SoftDial's settings plus its AAR-level ON
+# set (voice-engine.aar modules: opus/g711/libg722, srtp+dtls_srtp,
+# ice/stun/turn, aaec, ainoise, auresamp, aaudio/opensles, adaptive JB,
+# hangup watcher, 2 s call stats).  Everything OFF in SoftDial defaults
+# OFF here: video (all sub-features), conference, chat, presence,
+# VAD/DTX path, transcoding, pcap, cli_tools.  AMR and Codec2 default
+# ON under the personal-use codec scope (user, 2026-12-04 21:29 +06;
+# spec Appendix E) — G.729/G.722.1/iLBC have no code in this tree yet
+# and stay unlisted until their real ports land.  NO feature code
+# is removed from the tree for this — inclusion is build-time only,
+# exactly like SDK 7's ss_* toggles; flip a key back to on in a
+# dispatch to build that feature again.  Full table:
+# goals/.../hidden_files/sdk1-settings-spec.md, Appendix C.
+#
 # Dispatch-only (workflow_dispatch). Two jobs:
 #   voice-test — host deps + host engine + host JNI + unit tests + APM
 #                in-path proof + real-UDP two-CLI call test (audio +
@@ -41,9 +57,9 @@ on:
         type: boolean
         default: true
       features:
-        description: "Comma-separated key=value feature list (ss_* options; all default on). Audio-only build: set video=off,chat=off."
+        description: "Comma-separated key=value feature list (ss_* options). Defaults = the SoftDial scope (user rule 2026-12-04): only features ON in SoftDial ship; everything else defaults OFF here — the feature code stays in the tree, inclusion is decided by this string alone."
         type: string
-        default: "video=on,video_vp8=on,video_vp9=on,hw_video=on,av1=on,h264=on,conference=on,chat=on,additive_voice=on,rnnoise=on,vad=on,hangup_watch=on,rtp_timeout=on,g722=on,amr=on,codec2=on,ice_restart=on,rtcp_feedback=on,transcode=on,jitter_buffer=on,turn=on,audio=on,tls=on,stun=on,ice=on,srtp=on,handover=on,wss=on,srv=on,push=on,telecom=on,pcap=on,transfer=on,adaptive_opus=on,presence=on,cli_tools=on"
+        default: "video=off,video_vp8=off,video_vp9=off,hw_video=off,av1=off,h264=off,conference=off,chat=off,additive_voice=on,rnnoise=on,vad=off,hangup_watch=on,rtp_timeout=on,g722=on,amr=on,codec2=on,ice_restart=on,rtcp_feedback=on,transcode=off,jitter_buffer=on,turn=on,audio=on,tls=on,stun=on,ice=on,srtp=on,handover=on,wss=on,srv=on,push=on,telecom=on,pcap=off,transfer=on,adaptive_opus=on,presence=off,cli_tools=off"
 
 env:
   NDK_VERSION: 26.1.10909125
