@@ -76,7 +76,18 @@ internal class AndroidPlatform(
     }
 
     private val network: NetworkMonitor? =
-        if (options.monitorNetwork) NetworkMonitor(context) { runCatching { SdkOne.network.changed() } }
+        if (options.monitorNetwork) NetworkMonitor(
+            context,
+            onChange = { runCatching { SdkOne.network.changed() } },
+            // Auto-detection: feed the system-reported DNS servers
+            // into the stack — unless the app pinned its own (the
+            // facade's S7), which the feed never overwrites.
+            onDnsServers = { servers ->
+                if (!SdkOne.dns.isPinnedByApp) {
+                    runCatching { SdkOne.dns.refreshFromSystem(servers) }
+                }
+            },
+        )
         else null
 
     private val cellular = CellularMultipath(context)
