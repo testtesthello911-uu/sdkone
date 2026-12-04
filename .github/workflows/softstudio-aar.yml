@@ -138,6 +138,11 @@ jobs:
           B="$SOFTSTUDIO_BUILD_DIR/host/bin"
           {
             for t in watch_test rnnoise_test runtime_control_test codec_test apm_test video_codec_test conf_test vad_test mbuf_presz_test; do
+              # Absent binary = its feature is off in this build
+              # (build_host_jni.sh skips conf_test/vad_test then);
+              # there is nothing to run.  A PRESENT binary that
+              # fails still fails the step.
+              if [ ! -x "$B/$t" ]; then echo "SKIP: $t (not built — feature off in this build)"; continue; fi
               echo "=== $t ==="
               "$B/$t" || { echo "FAIL: $t"; exit 1; }
             done
