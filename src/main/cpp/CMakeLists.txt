@@ -193,9 +193,9 @@ target_compile_definitions(sdkone PRIVATE
     SS_FEATURE_ICE=$<IF:$<BOOL:${SS_ICE}>,1,0>
     SS_FEATURE_PRESENCE=$<IF:$<BOOL:${SS_PRESENCE}>,1,0>
     SOFTSTUDIO_HANGUP_WATCH=$<IF:$<BOOL:${SS_HANGUP_WATCH}>,1,0>)
-# The JNI sources guard the video / HW-video / VAD natives with
-# #ifdef (not #if), so these three defines must be ABSENT when the
-# feature is off — passing =0 would wrongly enable them.
+# The JNI sources guard the video / HW-video / VAD / conference
+# natives with #ifdef (not #if), so these defines must be ABSENT
+# when the feature is off — passing =0 would wrongly enable them.
 # (SOFTSTUDIO_HANGUP_WATCH above is used as a VALUE, so =0/1 is fine.)
 if(SS_VIDEO)
     target_compile_definitions(sdkone PRIVATE SOFTSTUDIO_VIDEO=1)
@@ -205,6 +205,9 @@ if(SS_HW_VIDEO)
 endif()
 if(SS_VAD)
     target_compile_definitions(sdkone PRIVATE SOFTSTUDIO_VAD=1)
+endif()
+if(SS_CONFERENCE)
+    target_compile_definitions(sdkone PRIVATE SOFTSTUDIO_CONFERENCE=1)
 endif()
 
 # -Werror=implicit-function-declaration: a missing prototype makes the
