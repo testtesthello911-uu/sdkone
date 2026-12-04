@@ -137,8 +137,16 @@ ensure_deps() { # ensure_deps <abi>
   local vpx_ok=0
   [[ -f "${prefix}/lib/libvpx.a" ]] && vpx_ok=1
   [[ "${abi}" != "host" && "${SS_VIDEO:-on}" != "on" ]] && vpx_ok=1
+  # Same gate-follows-build rule for libvad: build_deps.sh builds it
+  # only when SOFTSTUDIO_VAD=on, so demanding it in a VAD-off build
+  # forced a full deps rebuild on every engine run (and the rebuild
+  # still produced no libvad.a).  Diagnosed 2026-12-05 with the
+  # shipped defaults (vad=off).
+  local vad_ok=0
+  [[ -f "${prefix}/lib/libvad.a" ]] && vad_ok=1
+  [[ "${SS_VAD:-on}" != "on" ]] && vad_ok=1
   if [[ -f "${prefix}/lib/libspandsp.a" && -f "${prefix}/lib/librnnoise.a" \
-     && $vpx_ok -eq 1 && -f "${prefix}/lib/libvad.a" \
+     && $vpx_ok -eq 1 && $vad_ok -eq 1 \
      && -f "${prefix}/lib/libwebrtc-audio-processing-1.a" ]]; then
     echo "==> deps ${abi}: present"
     return
@@ -156,11 +164,25 @@ check_symbols() { # check_symbols <medut.a> <abi>
   # nm to a file first — never pipe nm into grep -q under pipefail (SIGPIPE).
   nm -g "${a}" > "${symfile}" 2>/dev/null || nm "${a}" > "${symfile}"
   local missing=0
-  for sym in medut_init medut_call_invite medut_call_hangup \
-             medut_conference_create medut_video_set_enabled \
-             medut_call_has_video medut_call_offer_has_video \
-             medut_set_opus_fec_min_pct \
-             ss_vad_is_voiced ss_conf_create; do
+  local syms=(medut_init medut_call_invite medut_call_hangup
+              medut_conference_create medut_video_set_enabled
+              medut_call_has_video medut_call_offer_has_video
+              medut_set_opus_fec_min_pct)
+  # Feature-gated symbols: ss_vad.c / ss_conf.c are not compiled into
+  # medut.a when their feature is off (SOFTSTUDIO_VAD /
+  # SOFTSTUDIO_CONFERENCE), so requiring them unconditionally fails
+  # every VAD-off / conference-off build even though the engine is
+  # correct — including the shipped SoftDial-scope defaults, which
+  # have both off (diagnosed 2026-12-05: fresh host build with the
+  # workflow default features died here on ss_vad_is_voiced +
+  # ss_conf_create).  Require each only when its feature is on.
+  if [[ "$(ss_opt SS_VAD)" == "ON" ]]; then
+    syms+=(ss_vad_is_voiced)
+  fi
+  if [[ "$(ss_opt SS_CONFERENCE)" == "ON" ]]; then
+    syms+=(ss_conf_create)
+  fi
+  for sym in "${syms[@]}"; do
     if ! grep -q " T ${sym}$\| T _${sym}$" "${symfile}"; then
       echo "MISSING symbol ${sym} in ${a} (${abi})" >&2
       missing=1
