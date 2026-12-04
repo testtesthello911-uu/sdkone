@@ -233,7 +233,15 @@ for so in $(find "$WORK/so" -name 'libsdkone.so'); do
 	need "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceMemberCount" "Native.conferenceMemberCount JNI (L1-A1)" "$SYM"
 	forbid "${SOFTSTUDIO_CONFERENCE:-on}" "ss_conf_create" "Conference (ss_conf)" "$SYM"
 	forbid "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_SoftStudio_conferenceCreate" "SoftStudio.conferenceCreate JNI" "$SYM"
-	forbid "${SOFTSTUDIO_CONFERENCE:-on}" "Java_com_softstudio_sdkone_internal_Native_conferenceCreate" "Native.conferenceCreate JNI (L1-A1)" "$SYM"
+	# NOTE: Native.conferenceCreate (the L1-A1 medut binding) is
+	# deliberately NOT forbidden when conference is off.  It is the
+	# live facade path (Conference.create() calls it directly, with
+	# no feature pre-check), so it must stay present and fail closed
+	# (medut_conference_create returns ENOTSUP -> SdkOneException) —
+	# the host SmokeTest's conf.off_create_throws proves exactly
+	# that.  Forbidding its presence here (as this script did until
+	# run 47418729833) contradicts the facade contract; only the
+	# legacy SoftStudio.* create native above is compiled out.
 	# Version / features JNI (always)
 	need on "Java_com_softstudio_sdkone_SoftStudio_version" "SoftStudio.version JNI" "$SYM"
 	need on "Java_com_softstudio_sdkone_SoftStudio_features" "SoftStudio.features JNI" "$SYM"
