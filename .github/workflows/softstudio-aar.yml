@@ -130,19 +130,31 @@ jobs:
         env:
           BUILD_DIR: ${{ env.SOFTSTUDIO_BUILD_DIR }}
         run: |
+          set -o pipefail
           mkdir -p "$SOFTSTUDIO_WORK"
           chmod +x build_deps.sh build_softstudio.sh build_host_jni.sh
           ./build_host_jni.sh 2>&1 | tee "$SOFTSTUDIO_WORK/host-jni-build.log"
       - name: Host unit tests (watch / RNNoise / runtime control / codec / APM / video codec / conference / VAD)
         run: |
           B="$SOFTSTUDIO_BUILD_DIR/host/bin"
+          set -o pipefail
           {
             for t in watch_test rnnoise_test runtime_control_test codec_test apm_test video_codec_test conf_test vad_test mbuf_presz_test; do
-              # Absent binary = its feature is off in this build
-              # (build_host_jni.sh skips conf_test/vad_test then);
-              # there is nothing to run.  A PRESENT binary that
-              # fails still fails the step.
-              if [ ! -x "$B/$t" ]; then echo "SKIP: $t (not built — feature off in this build)"; continue; fi
+              # Only conf_test/vad_test may be absent, and only when
+              # their feature is off in this build (build_host_jni.sh
+              # does not build them then).  Any OTHER absent binary
+              # means the host build broke — fail loudly.  (Run
+              # 47410644495 skipped all nine after the CLI link
+              # failure and reported a vacuous "ALL PASSED".)
+              if [ ! -x "$B/$t" ]; then
+                if { [ "$t" = conf_test ] && [ "${SS_CONFERENCE:-on}" != "on" ]; } || \
+                   { [ "$t" = vad_test ] && [ "${SS_VAD:-on}" != "on" ]; }; then
+                  echo "SKIP: $t (feature off in this build)"
+                  continue
+                fi
+                echo "FAIL: $t was not built (host build incomplete)"
+                exit 1
+              fi
               echo "=== $t ==="
               "$B/$t" || { echo "FAIL: $t"; exit 1; }
             done
@@ -151,6 +163,7 @@ jobs:
       - name: APM in-path proof (bsdk_webrtc registers, TX chain aec=webrtc)
         run: |
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
+          [ -x "$CLI" ] || { echo "FAIL: $CLI was not built — the host build step did not produce the CLI (see host-jni-build.log)"; exit 1; }
           timeout 20 "$CLI" --user sip:alice@127.0.0.1 --port 15060 --no-register --external-audio --duration 3 --timeout 5 --verbose > "$SOFTSTUDIO_WORK/apm-proof.log" 2>&1 || true
           grep -q "mdt_aufilt: bsdk_webrtc" "$SOFTSTUDIO_WORK/apm-proof.log" || { echo "FAIL: bsdk_webrtc never registered (patch #15 regression)"; cat "$SOFTSTUDIO_WORK/apm-proof.log"; exit 1; }
           grep -q "aec=webrtc" "$SOFTSTUDIO_WORK/apm-proof.log" || { echo "FAIL: TX chain is not aec=webrtc"; cat "$SOFTSTUDIO_WORK/apm-proof.log"; exit 1; }
@@ -725,6 +738,7 @@ jobs:
           SOFTSTUDIO_ABIS: ${{ env.ABIS }}
           BUILD_DIR: ${{ env.SOFTSTUDIO_BUILD_DIR }}
         run: |
+          set -o pipefail
           mkdir -p "$SOFTSTUDIO_WORK"
           chmod +x build_deps.sh
           ./build_deps.sh 2>&1 | tee "$SOFTSTUDIO_WORK/deps-android.log"
@@ -733,10 +747,12 @@ jobs:
           SOFTSTUDIO_ABIS: ${{ env.ABIS }}
           BUILD_DIR: ${{ env.SOFTSTUDIO_BUILD_DIR }}
         run: |
+          set -o pipefail
           chmod +x build_softstudio.sh
           ./build_softstudio.sh 2>&1 | tee "$SOFTSTUDIO_WORK/engine-android-build.log"
       - name: Build AAR (Gradle)
         run: |
+          set -o pipefail
           chmod +x ./gradlew
           ./gradlew -c settings-sdk.gradle :assembleRelease \
             -PsoftstudioAbis="${ABIS_GRADLE}" \
@@ -757,6 +773,7 @@ jobs:
           SOFTSTUDIO_AAR: ${{ github.workspace }}/SoftStudio-SDK.aar
           SOFTSTUDIO_ABIS: ${{ env.ABIS_CSV }}
         run: |
+          set -o pipefail
           chmod +x verify_softstudio_aar.sh
           SOFTSTUDIO_VIDEO="${SS_VIDEO:-on}" SOFTSTUDIO_VIDEO_VP8="${SS_VIDEO_VP8:-on}" SOFTSTUDIO_VIDEO_VP9="${SS_VIDEO_VP9:-on}" \
           SOFTSTUDIO_HW_VIDEO="${SS_HW_VIDEO:-on}" SOFTSTUDIO_AV1="${SS_AV1:-on}" SOFTSTUDIO_H264="${SS_H264:-on}" \
@@ -769,6 +786,7 @@ jobs:
           ./verify_softstudio_aar.sh 2>&1 | tee "$SOFTSTUDIO_WORK/verify-aar.log"
       - name: Build the sample app (zero-Firebase proof)
         run: |
+          set -o pipefail
           # Pipeline-29 lesson (same as the CircleCI config): this step
           # MUST pass the same -Pss* feature flags as the AAR step, or
           # the library defaults every feature to 'on' and the sample's
