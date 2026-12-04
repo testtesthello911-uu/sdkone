@@ -98,7 +98,13 @@ fi
 [[ -f "${HOST_BUILD}/lib/libmedut.a" ]] || { echo "host libmedut.a still missing" >&2; exit 1; }
 
 # The host deps prefix must have the SoftStudio dep .a files.
-for _lib in libspandsp.a librnnoise.a libvpx.a libvad.a \
+# libvad.a is NOT in this list: build_deps.sh builds it only when
+# SOFTSTUDIO_VAD=on, so demanding it in a VAD-off build sent this
+# script into a pointless deps rebuild and then killed the CLI link
+# (STATIC_LIBS below carried the path unconditionally — CI run
+# 47410644495: "ld: cannot find .../libvad.a", the CLI never built,
+# and the APM proof then failed on the missing binary).
+for _lib in libspandsp.a librnnoise.a libvpx.a \
             libwebrtc-audio-processing-1.a libcodec2.a \
             libopencore-amrnb.a libopencore-amrwb.a libvo-amrwbenc.a; do
   if [[ ! -f "${HOST_PREFIX}/lib/${_lib}" ]]; then
@@ -107,6 +113,10 @@ for _lib in libspandsp.a librnnoise.a libvpx.a libvad.a \
     break
   fi
 done
+if [[ "${SOFTSTUDIO_VAD:-on}" == "on" && ! -f "${HOST_PREFIX}/lib/libvad.a" ]]; then
+  echo "==> host dep libvad.a missing — building host deps (build_deps.sh HOST=1)"
+  HOST=1 SOFTSTUDIO_DEPS_DIR="${DEPS_DIR}" bash "${SDK_DIR}/build_deps.sh"
+fi
 
 # --- link line (shared by the CLI, the JNI lib and the unit tests) --------
 # The static libs have circular references (medut.a <-> the dep libs),
@@ -120,9 +130,13 @@ STATIC_LIBS=(
   "${HOST_PREFIX}/lib/libopencore-amrnb.a" "${HOST_PREFIX}/lib/libopencore-amrwb.a"
   "${HOST_PREFIX}/lib/libvo-amrwbenc.a"
   "${HOST_PREFIX}/lib/libcodec2.a" "${HOST_PREFIX}/lib/librnnoise.a"
-  "${HOST_PREFIX}/lib/libvpx.a" "${HOST_PREFIX}/lib/libvad.a"
+  "${HOST_PREFIX}/lib/libvpx.a"
   "${HOST_PREFIX}/lib/libwebrtc-audio-processing-1.a" "${ABSL_LIBS[@]}"
 )
+# libvad.a joins the link line only when it exists (VAD-on builds).
+# With VAD off, ss_vad.c is an empty TU and nothing references the
+# WebRTC VAD symbols, so the link is complete without it.
+[[ -f "${HOST_PREFIX}/lib/libvad.a" ]] && STATIC_LIBS+=("${HOST_PREFIX}/lib/libvad.a")
 INCLUDES=(
   "-I${HOST_BUILD}/include" "-I${HOST_BUILD}/include/re"
   "-I${BUILD_DIR}/medut-host/sysroot/include"   # opus headers: the dist's
@@ -142,6 +156,20 @@ CC="${CC:-gcc}"
 # in the NDK CMakeLists, not here).
 CFLAGS="-O2 -g -fPIC -Wall -std=c11 ${INCLUDES[*]}"
 SYSLIBS="-lssl -lcrypto -lm -ldl -lpthread -lstdc++"
+# PulseAudio: medut's host build includes the pulse backend whenever
+# the headers happen to be found on the build machine (CMake
+# find_path) — an environment-dependent coin flip.  If the built
+# libmedut.a references pa_* symbols, the host links must add -lpulse
+# or every tool fails with undefined references (seen locally
+# 2026-12-05 on a machine with libpulse-dev installed; CI runners
+# without it never see this).
+_medut_syms="$(mktemp)"
+nm "${HOST_BUILD}/lib/libmedut.a" > "${_medut_syms}" 2>/dev/null || true
+if grep -q " U pa_" "${_medut_syms}"; then
+  SYSLIBS="${SYSLIBS} -lpulse"
+  echo "==> libmedut.a uses PulseAudio — adding -lpulse to the host link line"
+fi
+rm -f "${_medut_syms}"
 # -lstdc++: the APM library (libwebrtc-audio-processing-1.a) is C++ — the
 # host link driver is gcc, so the C++ runtime must be added explicitly.
 # (On Android the JNI CMakeLists links c++_shared for the same reason.)
