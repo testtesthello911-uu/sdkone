@@ -139,6 +139,16 @@ internal object Native {
     @JvmStatic external fun setStunServer(server: String?)
     @JvmStatic external fun setIceEnabled(on: Boolean)
     @JvmStatic external fun setDnsSrvFailover(on: Boolean)
+    /** Global outbound proxy — null clears it.  Next-REGISTER scope. */
+    @JvmStatic external fun setOutboundProxy(proxy: String?)
+    /** Global TURN server + credentials — null server clears all three. */
+    @JvmStatic external fun setTurnServer(server: String?, user: String?, pass: String?)
+    /** Keep-alive probe interval; 0 disables the probe. */
+    @JvmStatic external fun setKeepaliveIntervalMs(ms: Int)
+    /** Global SRTP mode (MediaEncryption.value).  Returns 0 or an errno/state code. */
+    @JvmStatic external fun setMediaEncryption(mode: Int): Int
+    /** Address-family preference.  Start-time setting (see medut.h). */
+    @JvmStatic external fun setPreferIpv6(prefer: Boolean)
     /** v14: pinned nameservers — null clears the pin.  Returns 0, or an errno. */
     @JvmStatic external fun setDnsNameservers(csv: String?): Int
     @JvmStatic external fun getDnsNameservers(): String?
