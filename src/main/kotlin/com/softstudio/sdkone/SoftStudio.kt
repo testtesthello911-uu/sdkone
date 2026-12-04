@@ -1,7 +1,6 @@
 package com.softstudio.sdkone
 
 import android.content.Context
-import com.softstudio.sdkone.JitterBufferType
 import com.softstudio.sdkone.SdkOne
 import com.softstudio.sdkone.SdkOneConfig
 import com.softstudio.sdkone.android.SdkOneAndroid
@@ -20,27 +19,33 @@ import com.softstudio.sdkone.android.SdkOneAndroid
  *     getVideoStats.  The camera helper is VideoCamera (Java).
  *   - audio conference (mixminus): conferenceCreate / AddCall /
  *     RemoveCall / MemberCount / Destroy.
- *   - v6.4 hangup watcher: setHangupWatch / getHangupWatchConfig
- *     (default ON: refresh 20 s, quiet 3.5 s, ack 9 s).  The watcher
- *     is driven automatically from SdkOne's events once the engine
- *     is up; no app code is needed beyond init().
+ *   - v6.4 hangup watcher: setHangupWatch / getHangupWatchConfig.
+ *     The watcher is driven automatically from SdkOne's events once
+ *     the engine is up.  init() enables it ONLY when the app has
+ *     supplied timings through the hangupWatch*Ms properties below
+ *     — the SDK ships no timings of its own (an earlier doc claimed
+ *     "default ON: refresh 20 s, quiet 3.5 s, ack 9 s"; those were
+ *     the SoftDial voice-engine AAR's values, never this code's).
  *   - VAD: isVoiceActive() — the latest TX frame voiced/unvoiced.
- *     The VAD never modifies the audio; Opus DTX is switched on by
- *     init() when the VAD is in the build.
+ *     The VAD never modifies the audio; Opus DTX is the app's own
+ *     choice via SdkOneConfig.opus (init() does not switch it).
  *   - additive voice runtime toggle: setAdditiveVoice (APM AEC3 +
  *     NS + AGC on, or all echo control off — the backend is fixed
  *     at init, so off does not switch to the suppressor; a build
  *     with ss_additive_voice=off starts on the suppressor instead).
  *   - features(): the compiled-in feature list ("name=0/1;...").
  *
- * init() starts SdkOne with traceSip=true (the watcher needs the SIP
- * trace to see BYE/CANCEL and in-dialog INVITE failures) and a 2 s
- * stats interval, and applies the config-level gates from the
- * compiled-in feature list: rtpTimeoutSeconds 60/0, jitter buffer
- * adaptive/fixed, TURN server passed only when on, Opus DTX on
- * when the VAD is in the build, watcher enabled only when it is in
- * the build.  The app can pass its own SdkOneConfig; the fields
- * above are forced from the feature list.
+ * init() starts SdkOne with the app-supplied policies held in the
+ * properties below (app-control rule: the app supplies every value;
+ * the SDK bakes none).  Shipped state is neutral: SIP trace OFF,
+ * stats interval 0 (engine default), RTP timeout 0 (off), watcher
+ * not enabled.  Two compiled-in feature gates still apply on top:
+ * the rtp_timeout gate caps the app's RTP-timeout value (a build
+ * without the feature always runs 0), and the TURN server from the
+ * app's config is passed only when the turn feature is compiled in.
+ * Note: the hangup watcher needs the SIP trace to see BYE/CANCEL
+ * and in-dialog INVITE failures — an app that enables the watcher
+ * should also set sipTraceEnabled.
  */
 object SoftStudio {
 
@@ -52,6 +57,39 @@ object SoftStudio {
         System.loadLibrary("sdkone")
     }
 
+    // ---- App-supplied policies (set BEFORE init(); the SDK ships
+    // neutral values and never overrides the app). ----
+
+    /** SIP trace on/off.  Default false (off).  The hangup watcher
+     *  needs the trace; see the class doc. */
+    @JvmStatic
+    var sipTraceEnabled: Boolean = false
+
+    /** Stats callback interval in ms; 0 = engine default.  The SDK
+     *  previously forced 2000 ms; the value is the app's now. */
+    @JvmStatic
+    var statsIntervalMs: Int = 0
+
+    /** RTP inactivity timeout in seconds; 0 = off.  Still capped by
+     *  the compiled-in rtp_timeout feature gate. */
+    @JvmStatic
+    var rtpTimeoutSeconds: Int = 0
+
+    /** Hangup-watcher timings in ms.  All zero (the shipped state)
+     *  means init() does not enable the watcher; the app supplies
+     *  refresh/quiet/ack to enable it (and should also enable the
+     *  SIP trace).  The SDK previously forced 300 s / 8 s / 15 s. */
+    @JvmStatic
+    var hangupWatchRefreshMs: Int = 0
+
+    /** See [hangupWatchRefreshMs]. */
+    @JvmStatic
+    var hangupWatchQuietMs: Int = 0
+
+    /** See [hangupWatchRefreshMs]. */
+    @JvmStatic
+    var hangupWatchAckMs: Int = 0
+
     /** Start the engine.  Must be called once, from the main thread. */
     @JvmStatic
     @JvmOverloads
@@ -61,29 +99,36 @@ object SoftStudio {
         // so the HW codec wins over the software one with the same
         // name).  Returns 0 on a device with no hardware video.
         hwVideoProbe()
-        // The compiled-in feature list decides the config-level gates:
-        // rtp_timeout (60 s when on, 0 when off), jitter buffer
-        // (adaptive when on, fixed when off), TURN (the configured
-        // server is passed only when on), Opus DTX (on when the VAD
-        // is in the build — the VAD is what makes DTX safe), and the
-        // hangup watcher (enabled only when it is in the build).
-        // traceSip=true is forced: the watcher needs the SIP trace
-        // to see BYE/CANCEL and in-dialog INVITE failures.
+        // App-control rule: every policy value comes from the app —
+        // the properties above and the SdkOneConfig it passed.  The
+        // SDK forces nothing.  Only two compiled-in feature gates
+        // remain: rtp_timeout caps the app's RTP-timeout value, and
+        // the app's TURN server is passed only when the turn feature
+        // is compiled in.  Jitter-buffer type and Opus DTX are the
+        // app's config values, passed through untouched.
         val f = Features.map
+        val trace = sipTraceEnabled
+        val stats = statsIntervalMs
+        val rtpTimeout =
+            if (f["rtp_timeout"] == true) rtpTimeoutSeconds else 0
         val cfg = config.copy(
-            traceSip = true,
-            statsIntervalMs = 2000,
-            rtpTimeoutSeconds = if (f["rtp_timeout"] == true) 60 else 0,
-            jitterBufferType = if (f["jitter_buffer"] == true)
-                JitterBufferType.ADAPTIVE else JitterBufferType.FIXED,
+            traceSip = trace,
+            statsIntervalMs = stats,
+            rtpTimeoutSeconds = rtpTimeout,
             turnServer = if (f["turn"] == true) config.turnServer else null,
-            opus = config.opus.copy(
-                discontinuousTransmission = if (f["vad"] == true) true
-                    else config.opus.discontinuousTransmission,
-            ),
         )
         SdkOneAndroid.start(context, cfg)
-        if (f["watcher"] == true) setHangupWatch(true, 300000, 8000, 15000)
+        // Watcher: enabled only when the app supplied timings (and
+        // the watcher feature is compiled in).  Zero timings = the
+        // app did not ask for it; the SDK enables nothing itself.
+        if (f["watcher"] == true && hangupWatchRefreshMs > 0) {
+            setHangupWatch(
+                true,
+                hangupWatchRefreshMs,
+                hangupWatchQuietMs,
+                hangupWatchAckMs,
+            )
+        }
     }
 
     /** Stop the engine: ends every call, unregisters, frees the
