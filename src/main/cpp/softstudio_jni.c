@@ -1055,6 +1055,17 @@ Java_com_softstudio_sdkone_SoftStudio_hwVideoProbe(
 #endif
 }
 
+/* The SoftStudio.* conference natives are compiled out entirely
+ * when the feature is off (the CMakeLists defines
+ * SOFTSTUDIO_CONFERENCE only for conference-ON builds — the same
+ * #ifdef pattern as the video/HW-video/VAD natives, and what
+ * verify_softstudio_aar.sh checks).  Nothing calls them in an OFF
+ * build: the facade's Conference class goes through the Native.*
+ * (medut) binding, which stays present and fails closed with
+ * ENOTSUP.  Unguarded, these calls also broke the Android JNI
+ * link with undefined ss_conf_* symbols (run 47415931176). */
+#ifdef SOFTSTUDIO_CONFERENCE
+
 JNIEXPORT jlong JNICALL
 Java_com_softstudio_sdkone_SoftStudio_conferenceCreate(
 		JNIEnv *env, jclass clazz)
@@ -1063,18 +1074,9 @@ Java_com_softstudio_sdkone_SoftStudio_conferenceCreate(
 	(void)env;
 	(void)clazz;
 
-#if SS_FEATURE_CONFERENCE
 	if (ss_conf_create(&conf) != 0)
 		return 0;
 	return (jlong)(intptr_t)conf;
-#else
-	/* Conference is off in this build: ss_conf_* are not compiled
-	 * into the engine.  Fail closed with the same 0 handle a
-	 * create failure returns (the facade turns it into an
-	 * exception).  Unguarded, this call broke the Android JNI
-	 * link with undefined ss_conf_* symbols (run 47415931176). */
-	return 0;
-#endif
 }
 
 /* Transcoding gate (row 31): the conference mixer decodes each call
@@ -1152,9 +1154,6 @@ Java_com_softstudio_sdkone_SoftStudio_conferenceAddCall(
 	(void)env;
 	(void)clazz;
 
-#if !SS_FEATURE_CONFERENCE
-	return JNI_FALSE;  /* conference off in this build — see conferenceCreate */
-#endif
 	if (!conf || !lc || !lc->ec)
 		return JNI_FALSE;
 	au = mdt_call_audio(lc->ec);
@@ -1189,9 +1188,6 @@ Java_com_softstudio_sdkone_SoftStudio_conferenceRemoveCall(
 	(void)env;
 	(void)clazz;
 
-#if !SS_FEATURE_CONFERENCE
-	return JNI_FALSE;  /* conference off in this build — see conferenceCreate */
-#endif
 	if (!conf || !lc || !lc->ec)
 		return JNI_FALSE;
 	au = mdt_call_audio(lc->ec);
@@ -1208,9 +1204,6 @@ Java_com_softstudio_sdkone_SoftStudio_conferenceMemberCount(
 	(void)env;
 	(void)clazz;
 
-#if !SS_FEATURE_CONFERENCE
-	return 0;  /* conference off in this build — see conferenceCreate */
-#endif
 	if (!conf)
 		return 0;
 	return (jint)ss_conf_member_count(
@@ -1226,11 +1219,11 @@ Java_com_softstudio_sdkone_SoftStudio_conferenceDestroy(
 
 	if (conf) {
 		conf_forget((const struct medut_conf *)(intptr_t)conf);
-#if SS_FEATURE_CONFERENCE
 		ss_conf_destroy((struct medut_conf *)(intptr_t)conf);
-#endif
 	}
 }
+
+#endif /* SOFTSTUDIO_CONFERENCE */
 
 /* VAD: latest TX-frame result (1 = voiced).  False when the VAD
  * is not in this build. */
