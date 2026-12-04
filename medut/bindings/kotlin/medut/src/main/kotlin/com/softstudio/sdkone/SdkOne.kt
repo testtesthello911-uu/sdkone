@@ -117,6 +117,10 @@ object SdkOne {
                 "On Android start the stack with SdkOneAndroid.start(context), " +
                     "or set SdkOneConfig.tmpDir to a writable directory")
         }
+        // A pending applySettings() record (made while stopped) must
+        // agree with this config on its start-time (T1) fields; a
+        // mismatch rejects the start before anything is initialised.
+        SettingsCore.checkPendingAgainst(config)
         synchronized(lifecycle) {
             val wasReattached = gate.write { state ->
                 if (state.running) throw SdkOneException(SdkOneError.fromRaw(-10)!!, "start")
@@ -131,8 +135,22 @@ object SdkOne {
             reattached = wasReattached
             startedAtNanos = if (wasReattached) 0L else elapsedNanos()
             if (wasReattached) adoptLiveState()
+            SettingsCore.onStarted(config)
         }
     }
+
+    /**
+     * Apply the unified app settings (see [SdkSettings] for the field
+     * list, the timing classes and the reject rules).  The same object
+     * drives SDK 7; the app builds it once from its own settings store
+     * and applies it to both AARs.  Invalid values throw
+     * [IllegalArgumentException] and nothing is applied; changing a
+     * start-time (T1) field while running throws [SdkOneException]
+     * (INVALID_STATE).  While stopped, the settings are recorded as
+     * pending and take effect at the next [start].
+     */
+    @JvmStatic
+    fun applySettings(settings: SdkSettings) = SettingsCore.apply(settings)
 
     /**
      * Lock the codec list for every call whose own list is empty (v14, C9):
@@ -165,6 +183,7 @@ object SdkOne {
             registry.clear()
             reattached = false
             startedAtNanos = 0L
+            SettingsCore.onStopped()
             platform?.onShutdown()
         }
     }
