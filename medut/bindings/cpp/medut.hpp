@@ -1562,7 +1562,7 @@ typedef struct {
 	                                     local addresses (logged at create) */
 	bool                 rtcp_mux;     /* used when rtcp_mux_set is true */
 	bool                 rtcp_mux_set; /* false = inherit global; true = use rtcp_mux above */
-	const char          *stun_server; /* NULL = no STUN, e.g. "stun:stun.l.google.com:19302" */
+	const char          *stun_server; /* NULL = no STUN, e.g. "stun:stun.example.com:19302" */
 	const char          *turn_server; /* NULL = no TURN, e.g. "turn:turn.example.com:3478" */
 	const char          *turn_user;
 	const char          *turn_pass;
@@ -2805,6 +2805,66 @@ MEDUT_EXPORT int medut_dns_get_nameservers(char *buf, size_t sz);
 
 /** Re-read nameservers from the system source.  A no-op while pinned. */
 MEDUT_EXPORT void medut_dns_refresh(void);
+
+/**
+ * Replace the global outbound proxy at runtime ("sip:host[:port]" or a
+ * full SIP URI).  Global, next-REGISTER scope: an account without its own
+ * outbound_proxy reads the global value when it (re-)registers
+ * (account.c), so the new route applies from the account's next
+ * REGISTER; a registration already up keeps its route, and a call up is
+ * never touched.  NULL or "" clears it (accounts then register direct,
+ * or via their DNS SRV result).  There are no proxy credentials fields:
+ * a proxy digest challenge is answered with the account's own auth
+ * credentials, like at start time.
+ */
+MEDUT_EXPORT void medut_set_outbound_proxy(const char *proxy);
+
+/**
+ * Replace the global TURN server at runtime, with its long-term
+ * credentials.  Global, next-gather scope, through the same legacy
+ * single-server path as medut_set_stun_server(): the next call's gather
+ * — and an ICE restart's re-gather — reads the new server; a call
+ * already up keeps the allocation it made.  NULL or "" [server] clears
+ * the server and both credentials.  A configured global or per-account
+ * ice_servers list wins over this legacy field (see
+ * bsdk_ice_servers_for_account).  [user] / [pass] may be NULL for a
+ * server that needs no credentials.
+ */
+MEDUT_EXPORT void medut_set_turn_server(const char *server,
+                                        const char *user,
+                                        const char *pass);
+
+/**
+ * Set the keep-alive probe interval at runtime, in milliseconds
+ * (cfg.keepalive_interval).  Read live every time an account's probe
+ * timer is armed (bsdk_account_keepalive_arm), so the new interval
+ * applies from the next probe of every registered account — no
+ * re-REGISTER, no restart.  0 disables the probe (an interval already
+ * armed still fires once).  The value is the app's: the engine default
+ * (30000) is only what medut_config_init() starts from.
+ */
+MEDUT_EXPORT void medut_set_keepalive_interval_ms(uint32_t ms);
+
+/**
+ * Set the global media-encryption (SRTP) mode at runtime.  Global,
+ * next-call scope: call setup reads the account's own media_enc when
+ * the account sets one, else this global value (account.c / sdp.c), so
+ * the change applies from the next call (or a re-INVITE that
+ * renegotiates media); a call already up keeps the crypto it
+ * negotiated.  Returns 0, or EINVAL for a mode outside
+ * medut_media_enc_t.
+ */
+MEDUT_EXPORT int medut_set_media_encryption(medut_media_enc_t enc);
+
+/**
+ * Set the address-family preference at runtime (cfg.prefer_ipv6).
+ * Read live by the local-address choice (netmon.c / stack.c), but the
+ * transports and DNS results a running stack already holds were
+ * gathered under the old preference, so callers should treat this as a
+ * start-time setting: the binding's unified settings surface rejects
+ * changing it while the stack is running.
+ */
+MEDUT_EXPORT void medut_set_prefer_ipv6(bool prefer);
 
 /**
  * Tell the SDK that the underlying network may have changed.
