@@ -376,6 +376,16 @@ jobs:
           echo "OK: no-gdb two-CLI pass clean (both exits 0, both PASS)"
       - name: Transcode E2E test (G.711 <-> Opus via conference bridge)
         run: |
+          # OFF builds compile transcode and the conference bridge
+          # out: the bridge CLI's --conf then fails ENOTSUP and the
+          # endpoints get no mixed audio, so this test is not
+          # applicable — skip, do not fail.  (Same gate pattern as
+          # the VP9 step below; run 47414324903 failed here in the
+          # shipped transcode=off,conference=off build.)
+          if [ "${SS_TRANSCODE:-on}" != "on" ] || [ "${SS_CONFERENCE:-on}" != "on" ]; then
+            echo "SKIP: transcode/conference off in this build — transcode E2E test not applicable"
+            exit 0
+          fi
           CLI="$SOFTSTUDIO_BUILD_DIR/host/bin/softstudio_cli"
           # Attempt 9 (C8 teardown abort): same gdb + fail-on-abort
           # harness as the two-CLI step — the transcode endpoints
