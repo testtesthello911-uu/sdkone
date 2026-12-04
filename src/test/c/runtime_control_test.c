@@ -1,4 +1,6 @@
-/* runtime_control_test.c — host proof for the runtime STUN/ICE/DNS setters.
+/* runtime_control_test.c — host proof for the runtime STUN/ICE/DNS setters
+ * and the S-settings setters (outbound proxy, global TURN, keep-alive
+ * interval, media encryption, prefer-IPv6).
  *
  * medut_set_stun_server() is global, next-call scope: the next call's
  * gather reads it live through bsdk_ice_servers_for_account().  This test
@@ -47,6 +49,16 @@ int main(void)
 	medut_set_ice_enabled(false);
 	medut_set_dns_srv_failover(false);
 	medut_set_rnnoise(false);
+	medut_set_outbound_proxy("sip:proxy.example.com:5060");
+	medut_set_turn_server("turn:turn.example.com:3478", "u", "p");
+	medut_set_keepalive_interval_ms(30000);
+	medut_set_prefer_ipv6(true);
+	/* media_encryption is the one setter that reports state: pre-init
+	 * it must return an error, never fake success. */
+	if (medut_set_media_encryption(MEDUT_MEDIA_ENC_SDES) == 0) {
+		printf("FAIL runtime.pre_init_media_enc: returned 0 pre-init\n");
+		return 1;
+	}
 	printf("PASS runtime.pre_init_no_crash: setters before medut_init\n");
 
 	medut_config_init(&cfg);
@@ -141,6 +153,110 @@ int main(void)
 	}
 	printf("PASS runtime.setters_no_crash: ice/dns/rnnoise toggled\n");
 
+	/* ── The S-settings runtime setters (this pass).  dispatch_sync
+	 * means each write has landed in g_bsdk.cfg before the setter
+	 * returns, so the test thread can assert the stored values
+	 * directly (same pattern as the snapshot reads above). ── */
+
+	/* Outbound proxy: set, read back, clear. */
+	medut_set_outbound_proxy("sip:proxy.example.com:5060");
+	if (!g_bsdk.cfg.outbound_proxy ||
+	    strcmp(g_bsdk.cfg.outbound_proxy, "sip:proxy.example.com:5060")) {
+		printf("FAIL runtime.proxy_set: cfg='%s'\n",
+		       g_bsdk.cfg.outbound_proxy ?
+		       g_bsdk.cfg.outbound_proxy : "(null)");
+		ok = 0;
+	} else {
+		printf("PASS runtime.proxy_set: next REGISTER uses the proxy\n");
+	}
+	medut_set_outbound_proxy(NULL);
+	if (g_bsdk.cfg.outbound_proxy) {
+		printf("FAIL runtime.proxy_clear: cfg still set\n");
+		ok = 0;
+	} else {
+		printf("PASS runtime.proxy_clear: proxy cleared\n");
+	}
+
+	/* Global TURN: set with credentials -> the next gather's snapshot
+	 * carries the TURN URL; clear -> it is gone. */
+	medut_set_turn_server("turn:turn.example.com:3478", "tuser", "tpass");
+	if (!g_bsdk.cfg.turn_server ||
+	    strcmp(g_bsdk.cfg.turn_server, "turn:turn.example.com:3478") ||
+	    !g_bsdk.cfg.turn_user ||
+	    strcmp(g_bsdk.cfg.turn_user, "tuser")) {
+		printf("FAIL runtime.turn_set: cfg server/user not stored\n");
+		ok = 0;
+	} else {
+		printf("PASS runtime.turn_set: server + credentials stored\n");
+	}
+	err = bsdk_ice_servers_for_account(NULL, &snap);
+	if (err) {
+		printf("FAIL runtime.turn_snap: snapshot: %d\n", err);
+		ok = 0;
+	} else {
+		if (!snap_has_url(&snap, "turn:turn.example.com:3478")) {
+			printf("FAIL runtime.turn_snap: no TURN in snapshot (n=%u)\n",
+			       snap.n);
+			ok = 0;
+		} else {
+			printf("PASS runtime.turn_snap: next gather uses the TURN server\n");
+		}
+		bsdk_ice_server_snap_clear(&snap);
+	}
+	medut_set_turn_server(NULL, NULL, NULL);
+	if (g_bsdk.cfg.turn_server || g_bsdk.cfg.turn_user) {
+		printf("FAIL runtime.turn_clear: cfg still set\n");
+		ok = 0;
+	} else {
+		printf("PASS runtime.turn_clear: TURN + credentials cleared\n");
+	}
+
+	/* Keep-alive interval: stored value is what the next probe arms. */
+	medut_set_keepalive_interval_ms(45000);
+	if (g_bsdk.cfg.keepalive_interval != 45000) {
+		printf("FAIL runtime.keepalive_set: cfg=%u\n",
+		       g_bsdk.cfg.keepalive_interval);
+		ok = 0;
+	} else {
+		printf("PASS runtime.keepalive_set: next probe arms 45000 ms\n");
+	}
+	medut_set_keepalive_interval_ms(0);
+	if (g_bsdk.cfg.keepalive_interval != 0) {
+		printf("FAIL runtime.keepalive_off: cfg=%u\n",
+		       g_bsdk.cfg.keepalive_interval);
+		ok = 0;
+	} else {
+		printf("PASS runtime.keepalive_off: 0 disables the probe\n");
+	}
+
+	/* Media encryption: valid modes land; out-of-range is EINVAL and
+	 * leaves the stored mode untouched. */
+	if (medut_set_media_encryption(MEDUT_MEDIA_ENC_DTLS_SRTP) != 0 ||
+	    g_bsdk.cfg.media_enc != MEDUT_MEDIA_ENC_DTLS_SRTP) {
+		printf("FAIL runtime.media_enc_set: err or cfg wrong\n");
+		ok = 0;
+	} else {
+		printf("PASS runtime.media_enc_set: next call uses DTLS-SRTP\n");
+	}
+	if (medut_set_media_encryption((medut_media_enc_t)99) == 0 ||
+	    g_bsdk.cfg.media_enc != MEDUT_MEDIA_ENC_DTLS_SRTP) {
+		printf("FAIL runtime.media_enc_einval: bad value accepted/stored\n");
+		ok = 0;
+	} else {
+		printf("PASS runtime.media_enc_einval: out-of-range rejected\n");
+	}
+	medut_set_media_encryption(MEDUT_MEDIA_ENC_NONE);
+
+	/* Prefer IPv6: stored for the next start. */
+	medut_set_prefer_ipv6(true);
+	if (!g_bsdk.cfg.prefer_ipv6) {
+		printf("FAIL runtime.ipv6_set: cfg still false\n");
+		ok = 0;
+	} else {
+		printf("PASS runtime.ipv6_set: prefer_ipv6 stored\n");
+	}
+	medut_set_prefer_ipv6(false);
+
 	medut_shutdown();
 
 	/* Post-shutdown: same safe no-op as pre-init (queue is gone). */
@@ -148,6 +264,14 @@ int main(void)
 	medut_set_ice_enabled(false);
 	medut_set_dns_srv_failover(false);
 	medut_set_rnnoise(false);
+	medut_set_outbound_proxy("sip:proxy.example.com:5060");
+	medut_set_turn_server("turn:turn.example.com:3478", "u", "p");
+	medut_set_keepalive_interval_ms(30000);
+	medut_set_prefer_ipv6(true);
+	if (medut_set_media_encryption(MEDUT_MEDIA_ENC_SDES) == 0) {
+		printf("FAIL runtime.post_shutdown_media_enc: returned 0\n");
+		ok = 0;
+	}
 	printf("PASS runtime.post_shutdown_no_crash: setters after medut_shutdown\n");
 
 	printf("runtime_control_test: %s\n", ok ? "ALL PASSED" : "FAILED");
