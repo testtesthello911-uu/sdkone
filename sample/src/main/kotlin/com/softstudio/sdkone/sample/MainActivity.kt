@@ -112,7 +112,9 @@ class MainActivity : Activity() {
         stunInput = EditText(this).apply {
             hint = "STUN server (stun:host:port)"
             inputType = InputType.TYPE_CLASS_TEXT
-            setText(SdkOneSettings.DEFAULT_STUN_SERVER)
+            // No prefilled server: the SDK ships no default STUN
+            // address — the user types their own, like a real app's
+            // settings screen would ask for.
         }
         val applyStunButton = Button(this).apply { text = "Apply STUN server" }
         val bestButton = Button(this).apply { text = "Apply best settings" }
@@ -206,8 +208,7 @@ class MainActivity : Activity() {
                 .onSuccess {
                     rnnoiseCheck.isChecked = true
                     iceCheck.isChecked = true
-                    stunInput.setText(SdkOneSettings.DEFAULT_STUN_SERVER)
-                    log("Best settings applied (RNNoise + ICE + STUN + SRV + adaptive)")
+                    log("Best settings applied (RNNoise + ICE + SRV + adaptive)")
                 }
                 .onFailure { log("Best settings failed: $it") }
         }
