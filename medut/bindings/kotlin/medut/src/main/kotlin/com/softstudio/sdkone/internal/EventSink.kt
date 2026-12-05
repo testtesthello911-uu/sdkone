@@ -1,5 +1,6 @@
 package com.softstudio.sdkone.internal
 
+import com.softstudio.sdkone.AutoRecord
 import com.softstudio.sdkone.CallState
 import com.softstudio.sdkone.IceCandidateType
 import com.softstudio.sdkone.IceState
@@ -79,6 +80,11 @@ internal object EventSink {
                     call.update(state)
                     SdkOne.platform?.onCallLive(call)
                 }
+                // S51 auto-record: starts on ESTABLISHED, stops on a
+                // terminal state.  Cheap by contract (volatile reads +
+                // a hand-off to its own thread) — the event thread
+                // itself never records.
+                AutoRecord.onCallState(call, state)
                 SdkOneEvent.CallStateChanged(call.account ?: registry.account(r.account),
                     call, state, error, r.reason,
                     endedLocally = state.isTerminal && call.endRequestedLocally)
