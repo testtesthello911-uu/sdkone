@@ -20,6 +20,7 @@
  * kotlin-stdlib; the full facade + binding sources are compiled with
  * it (36 .kt files) so the test exercises the real classes.
  */
+import com.softstudio.sdkone.AutoRecord
 import com.softstudio.sdkone.Call
 import com.softstudio.sdkone.CallState
 import com.softstudio.sdkone.Conference
@@ -194,6 +195,8 @@ fun main() {
             override fun setDnsSrvFailover(on: Boolean) { calls += "srv=$on" }
             override fun setKeepaliveIntervalMs(ms: Int) { calls += "ka=$ms" }
             override fun setMediaEncryption(mode: MediaEncryption) { calls += "enc=$mode" }
+            override fun setAutoRecordCalls(on: Boolean) { calls += "autorecord=$on" }
+            override fun setRecordingsDir(dir: String?) { calls += "recdir=$dir" }
             override fun setDnsServers(servers: List<String>) { calls += "dns=$servers" }
             override fun setPreferIpv6(prefer: Boolean) { calls += "ipv6=$prefer" }
             override fun setRtpPortRange(min: Int, max: Int) { calls += "rtp=$min-$max" }
@@ -218,6 +221,10 @@ fun main() {
                 runCatching {
                     SettingsCore.apply(SdkSettings(rtpPortMin = 20000, rtpPortMax = 20050))
                 }.exceptionOrNull() is IllegalArgumentException)
+            check("facade.validation_recdir_blank",
+                runCatching {
+                    SettingsCore.apply(SdkSettings(recordingsDir = "  "))
+                }.exceptionOrNull() is IllegalArgumentException)
 
             // Stopped: a valid apply records pending, touches nothing.
             val pendingSettings = SdkSettings(
@@ -231,6 +238,8 @@ fun main() {
                 dnsServers = listOf("1.1.1.1"),
                 rtpPortMin = 20000, rtpPortMax = 20199,
                 preferIpv6 = false,
+                autoRecordCalls = true,
+                recordingsDir = "/tmp/sdkone-rec",
             )
             SettingsCore.apply(pendingSettings)
             check("facade.pending_no_apply_while_stopped", calls.isEmpty())
@@ -256,7 +265,8 @@ fun main() {
                     "stun=stun:stun.example.com:19302",
                     "turn=turn:turn.example.com:3478",
                     "ice=true", "srv=true", "ka=30000", "enc=DTLS_SRTP",
-                    "dns=[1.1.1.1]", "rtp=20000-20199", "ipv6=false")))
+                    "dns=[1.1.1.1]", "rtp=20000-20199", "ipv6=false",
+                    "autorecord=true", "recdir=/tmp/sdkone-rec")))
 
             // Running: a T1 change is rejected; the same T1 values with
             // a T2 change apply fine.
@@ -274,10 +284,70 @@ fun main() {
                 keepaliveIntervalMs = 45000))
             check("facade.same_t1_t2_applies", calls.contains("ka=45000"))
 
+            // S51 is T2: it applies live while running, both ways.
+            calls.clear()
+            SettingsCore.apply(SdkSettings(autoRecordCalls = false))
+            SettingsCore.apply(SdkSettings(recordingsDir = "/tmp/other-rec"))
+            check("facade.autorecord_live_applies",
+                calls == listOf("autorecord=false", "recdir=/tmp/other-rec"))
+
             running = false
             SettingsCore.onStopped()
         } finally {
             SettingsCore.backend = prevBackend
+        }
+    }
+
+    // S51 AutoRecord wiring — driven with swapped starter/stopper
+    // fakes (no engine): app OFF never starts a recording, ON starts
+    // exactly once on ESTABLISHED, app OFF mid-call stops the
+    // in-flight recording, no folder supplied never starts (the SDK
+    // bakes no path), and a terminal state never stops twice.
+    run {
+        val starts = mutableListOf<String>()
+        val stops = mutableListOf<Long>()
+        val prevStarter = AutoRecord.starter
+        val prevStopper = AutoRecord.stopper
+        AutoRecord.starter = { _, path -> starts += path }
+        AutoRecord.stopper = { c -> stops += c.handle }
+        try {
+            val fake = Call(0L, 0L, null, CallState.RINGING, false,
+                "sip:peer@example.com", null)
+            AutoRecord.recordingsDir = "/tmp/sdkone-rec"
+            AutoRecord.setEnabled(false)
+            AutoRecord.onCallState(fake, CallState.ESTABLISHED)
+            check("autorecord.idle_after_off", AutoRecord.awaitIdle())
+            check("autorecord.off_never_starts", starts.isEmpty())
+
+            AutoRecord.setEnabled(true)
+            AutoRecord.onCallState(fake, CallState.ESTABLISHED)
+            check("autorecord.idle_after_on", AutoRecord.awaitIdle())
+            check("autorecord.on_starts_once",
+                starts.size == 1 && starts[0].startsWith("/tmp/sdkone-rec/call-") &&
+                    starts[0].endsWith(".wav"))
+            AutoRecord.onCallState(fake, CallState.ESTABLISHED)
+            AutoRecord.awaitIdle()
+            check("autorecord.no_double_start", starts.size == 1)
+
+            // App OFF mid-call: the in-flight recording stops, and
+            // the terminal event afterwards must not stop it again.
+            AutoRecord.setEnabled(false)
+            AutoRecord.awaitIdle()
+            check("autorecord.off_stops_inflight", stops == listOf(0L))
+            AutoRecord.onCallState(fake, CallState.ENDED)
+            AutoRecord.awaitIdle()
+            check("autorecord.no_double_stop", stops.size == 1)
+
+            // ON but no folder supplied: never starts.
+            AutoRecord.recordingsDir = null
+            AutoRecord.setEnabled(true)
+            AutoRecord.onCallState(fake, CallState.ESTABLISHED)
+            AutoRecord.awaitIdle()
+            check("autorecord.no_dir_no_start", starts.size == 1)
+        } finally {
+            AutoRecord.starter = prevStarter
+            AutoRecord.stopper = prevStopper
+            AutoRecord.reset()
         }
     }
 
